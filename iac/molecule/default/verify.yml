@@ -37,7 +37,8 @@
           ansible.builtin.command: "/usr/bin/python3 -u {{ target_home }}/kanban-tests/mock_kanban.py"
           register: mock
           changed_when: false
-          failed_when: mock.rc != 0 or 'PASS: mock Kanban delivery' not in mock.stdout
+          failed_when: >-
+            mock.rc != 0 or 'PASS: mock Kanban delivery' not in mock.stdout
         - ansible.builtin.debug:
             var: mock.stdout_lines
     - name: Ensure the persistent gateway survived the test

@@ -5,6 +5,8 @@ cd "$(dirname "$0")/.."
 umask 077
 VM_DIR=$(mktemp -d "${RUNNER_TEMP:-/tmp}/hermes-vm.XXXXXXXX")
 export VM_DIR
+ansible-playbook -i molecule/default/inventory.yml -e @molecule/default/fixture.yml \
+  molecule/default/verify.yml --syntax-check
 pid=
 cleanup() {
   result=$?
