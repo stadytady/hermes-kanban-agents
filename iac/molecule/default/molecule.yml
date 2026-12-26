@@ -1,0 +1,14 @@
+---
+ansible:
+  executor:
+    backend: ansible-playbook
+    args:
+      ansible_playbook:
+        - --inventory=${MOLECULE_SCENARIO_DIRECTORY}/inventory.yml
+        - --extra-vars=@${MOLECULE_SCENARIO_DIRECTORY}/fixture.yml
+scenario:
+  test_sequence:
+    - syntax
+    - converge
+    - idempotence
+    - verify

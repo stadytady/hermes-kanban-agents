@@ -1,0 +1,45 @@
+---
+- name: Verify the deployed service and run the mock ticket
+  hosts: kanban
+  become: true
+  gather_facts: false
+  vars_files: [../../defaults.yml]
+  tasks:
+    - name: Check systemd startup and live service
+      ansible.builtin.command: "systemctl {{ item }} hermes-kanban.service"
+      loop: [is-enabled, is-active]
+      changed_when: false
+    - name: Check private configuration files
+      ansible.builtin.stat:
+        path: "{{ state_dir }}/profiles/{{ item }}/config.yaml"
+      loop: "{{ roles_list }}"
+      register: configs
+      failed_when: configs.stat.mode != '0600' or configs.stat.pw_name != hermes_user
+    - name: Exercise the profiles from the deployed fixture
+      become_user: "{{ hermes_user }}"
+      environment: "{{ runtime_env }}"
+      block:
+        - name: Stage the test helper in the expected directory layout
+          ansible.builtin.file:
+            path: "{{ target_home }}/iac/.test-home"
+            state: directory
+            mode: '0700'
+        - ansible.builtin.copy:
+            src: ../../demo.sh
+            dest: "{{ target_home }}/iac/demo.sh"
+            mode: '0700'
+        - name: Use profiles created by site.yml as mock inputs
+          ansible.builtin.file:
+            src: "{{ state_dir }}"
+            dest: "{{ target_home }}/iac/.test-home/.hermes"
+            state: link
+        - name: Run real Kanban dispatcher with a loopback mock
+          ansible.builtin.command: "/usr/bin/python3 -u {{ target_home }}/kanban-tests/mock_kanban.py"
+          register: mock
+          changed_when: false
+          failed_when: mock.rc != 0 or 'PASS: mock Kanban delivery' not in mock.stdout
+        - ansible.builtin.debug:
+            var: mock.stdout_lines
+    - name: Ensure the persistent gateway survived the test
+      ansible.builtin.command: systemctl is-active hermes-kanban.service
+      changed_when: false

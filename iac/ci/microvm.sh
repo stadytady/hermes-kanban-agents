@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+# Run only on a disposable Linux CI runner.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+umask 077
+VM_DIR=$(mktemp -d "${RUNNER_TEMP:-/tmp}/hermes-vm.XXXXXXXX")
+export VM_DIR
+pid=
+cleanup() {
+  result=$?
+  trap - EXIT
+  if [[ -n "$pid" ]]; then
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+  fi
+  if (( result != 0 )); then
+    tail -100 "$VM_DIR/serial.log" 2>/dev/null || true
+  fi
+  rm -rf -- "$VM_DIR"
+  exit "$result"
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+base=https://cloud-images.ubuntu.com/releases/26.04/release-20261212
+image=ubuntu-26.04-server-cloudimg-amd64
+fetch() {
+  curl --fail --location --silent --show-error --retry 4 --max-time 480 "$base/$1" -o "$VM_DIR/$2"
+  echo "$3  $VM_DIR/$2" | sha256sum --check
+}
+fetch "$image.img" root.img 3deac6366b7ab3a2f0c60e96292362ec707ea245c8a5d3cbdff02f5afaa6f1c0
+fetch "unpacked/$image-vmlinuz-generic" kernel f913bd9c704ac8a5fc7f06603d8edc5f93714e9ebadade2a846c4cb0beb410a3
+fetch "unpacked/$image-initrd-generic" initrd c8fb2cb54fcf0de1ab0e7551b3ffec21c48f61515681e396ea8ab9170f7d2997
+qemu-img resize -f qcow2 "$VM_DIR/root.img" 12G
+ssh-keygen -q -t ed25519 -N '' -f "$VM_DIR/id_ed25519"
+cat > "$VM_DIR/user-data" <<EOF
+#cloud-config
+users:
+  - name: ubuntu
+    shell: /bin/bash
+    sudo: ALL=(ALL) NOPASSWD:ALL
+    lock_passwd: true
+    ssh_authorized_keys:
+      - $(cat "$VM_DIR/id_ed25519.pub")
+ssh_pwauth: false
+EOF
+printf 'instance-id: hermes-ci\nlocal-hostname: hermes-ci\n' > "$VM_DIR/meta-data"
+cat > "$VM_DIR/network" <<'EOF'
+version: 2
+ethernets:
+  uplink:
+    match:
+      macaddress: "52:54:00:12:34:56"
+    dhcp4: true
+EOF
+cloud-localds --network-config="$VM_DIR/network" "$VM_DIR/seed.img" "$VM_DIR/user-data" "$VM_DIR/meta-data"
+if [[ -c /dev/kvm && ! -w /dev/kvm ]]; then
+  sudo setfacl -m "u:$(id -un):rw" /dev/kvm
+fi
+accel=(-accel tcg,thread=multi -cpu max)
+if [[ -w /dev/kvm ]]; then accel=(-accel kvm -cpu host); fi
+echo "QEMU microvm ${accel[*]}"
+qemu-system-x86_64 -machine microvm,acpi=on "${accel[@]}" -m 4096 -smp 2 \
+  -nodefaults -display none -no-reboot -serial "file:$VM_DIR/serial.log" \
+  -kernel "$VM_DIR/kernel" -initrd "$VM_DIR/initrd" \
+  -append 'console=ttyS0 root=LABEL=cloudimg-rootfs rw panic=1' \
+  -drive "id=root,file=$VM_DIR/root.img,format=qcow2,if=none" -device virtio-blk-device,drive=root \
+  -drive "id=seed,file=$VM_DIR/seed.img,format=raw,if=none,readonly=on" -device virtio-blk-device,drive=seed \
+  -netdev user,id=net,hostfwd=tcp:127.0.0.1:22222-:22 \
+  -device virtio-net-device,netdev=net,mac=52:54:00:12:34:56 &
+pid=$!
+guest() {
+  ssh -F /dev/null -p 22222 -o BatchMode=yes -o ConnectTimeout=4 -o IdentitiesOnly=yes \
+    -o StrictHostKeyChecking=accept-new -o "UserKnownHostsFile=$VM_DIR/known_hosts" \
+    -i "$VM_DIR/id_ed25519" ubuntu@127.0.0.1 "$@"
+}
+deadline=$((SECONDS+420))
+until guest true 2>/dev/null; do
+  kill -0 "$pid"
+  (( SECONDS < deadline )) || { echo "Guest SSH timeout"; exit 1; }
+  sleep 3
+done
+guest 'timeout 240 cloud-init status --wait && uname -a && cat /etc/os-release'
+molecule test -s default
