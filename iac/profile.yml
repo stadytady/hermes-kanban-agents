@@ -28,10 +28,15 @@
       default: "{{ models[model_role] }}"
       base_url: "{{ model_url }}"
       api_key: "{{ model_keys.get(model_role, model_key) }}"
-  ansible.builtin.copy:
-    dest: "{{ config_dir }}/config.yaml"
-    content: "{{ base_config | combine({'model': provider}) | to_nice_yaml(indent=2, width=4096) }}"
-    mode: '0600'
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/python3
+      - -c
+      - "{{ lookup('ansible.builtin.file', playbook_dir ~ '/merge_config.py') }}"
+      - "{{ config_dir }}/config.yaml"
+    stdin: "{{ base_config | combine({'model': provider}) | to_json }}"
+  register: profile_update
+  changed_when: profile_update.stdout != 'unchanged'
   no_log: true
   diff: false
   notify: Restart gateway

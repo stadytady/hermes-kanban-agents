@@ -1,5 +1,9 @@
 # Hermes Kanban Agents
 
+[![Hermes microVM](https://github.com/stadytady/hermes-kanban-agents/actions/workflows/ci.yml/badge.svg)](https://github.com/stadytady/hermes-kanban-agents/actions/workflows/ci.yml)
+
+Каждый push запускает [Molecule в отдельной Ubuntu microVM](iac/README.md#github-actions-и-molecule). Внутри проверяются установка с нуля, повторный запуск Ansible и передача тикета между тремя профилями с локальными ответами модели.
+
 Три профиля для работы с тикетами Hermes Kanban. В репозитории сохранены установленные инструкции, плагин `ticket-roles`, настройки прав и тесты. Проверенная версия Hermes Agent — `0.22.6+27281.g3158e07` на Linux x86-64.
 
 | Профиль | Работа | Как завершается задача |
