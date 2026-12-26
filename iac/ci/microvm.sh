@@ -11,6 +11,9 @@ pid=
 cleanup() {
   result=$?
   trap - EXIT
+  if (( result != 0 )) && declare -F guest >/dev/null; then
+    guest 'sudo docker logs --tail 80 hermes-kanban-ci' || true
+  fi
   if [[ -n "$pid" ]]; then
     kill "$pid" 2>/dev/null || true
     wait "$pid" 2>/dev/null || true
@@ -82,4 +85,7 @@ until guest true 2>/dev/null; do
   sleep 3
 done
 guest 'timeout 240 cloud-init status --wait && uname -a && cat /etc/os-release'
+guest 'sudo apt-get update -qq && sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends docker.io docker-cli && sudo systemctl start docker'
+echo "Loading Docker image into the disposable guest"
+docker save hermes-kanban:ci | gzip -1 | guest 'sudo docker load'
 molecule test -s default

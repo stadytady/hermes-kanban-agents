@@ -14,7 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
-FIXTURE = ROOT / "iac/.test-home/.hermes"
+FIXTURE = Path(os.environ.get("MOCK_HERMES_FIXTURE", ROOT / "iac/.test-home/.hermes"))
 ROLES = ("orchestrator", "implementer", "reviewer")
 
 

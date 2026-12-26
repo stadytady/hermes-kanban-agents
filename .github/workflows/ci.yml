@@ -21,5 +21,9 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" install -q -r iac/requirements-ci.txt
           echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+      - name: Build Hermes with the three profiles
+        run: |
+          MODEL_URL=http://127.0.0.1:1/v1 MODEL_KEY_FILE=/dev/null MODEL_ORCHESTRATOR=demo MODEL_IMPLEMENTER=demo MODEL_REVIEWER=demo docker compose config --quiet
+          docker build --progress=plain -t hermes-kanban:ci .
       - name: Boot Ubuntu microVM and test Hermes
         run: bash iac/ci/microvm.sh

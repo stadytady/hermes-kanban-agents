@@ -1,2 +1,35 @@
 ---
-- import_playbook: ../../site.yml
+- name: Deploy Hermes in Docker on the temporary microVM
+  hosts: kanban
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Confirm the CI image is loaded
+      ansible.builtin.command: docker image inspect hermes-kanban:ci
+      changed_when: false
+    - name: Check for the fixture container
+      ansible.builtin.command: docker container inspect hermes-kanban-ci
+      register: existing
+      failed_when: existing.rc != 0 and 'No such' not in existing.stderr
+      changed_when: false
+    - name: Run one gateway with all three profiles
+      ansible.builtin.command: >-
+        docker run --detach --init --name hermes-kanban-ci
+        --env HERMES_FIXTURE=1 hermes-kanban:ci
+      when: existing.rc != 0
+    - name: Wait for container health
+      ansible.builtin.command: docker container inspect hermes-kanban-ci
+      changed_when: false
+      register: container
+      until: (container.stdout | from_json)[0].State.Health.Status == 'healthy' or not (container.stdout | from_json)[0].State.Running
+      retries: 48
+      delay: 5
+    - name: Assert current image, live gateway and unprivileged user
+      ansible.builtin.assert:
+        that:
+          - info.State.Health.Status == 'healthy'
+          - info.Config.User == 'ubuntu'
+          - not info.HostConfig.Privileged
+          - info.RestartCount == 0
+      vars:
+        info: "{{ (container.stdout | from_json)[0] }}"
