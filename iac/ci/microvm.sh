@@ -87,9 +87,9 @@ done
 guest 'timeout 240 cloud-init status --wait && uname -a && cat /etc/os-release'
 guest 'sudo apt-get update -qq && sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends docker.io docker-cli && sudo systemctl start docker'
 echo "Pulling the prebuilt Hermes image inside the disposable guest"
-guest 'sudo docker pull nousresearch/hermes-agent:latest && sudo mkdir -p /opt/fixture'
+guest 'sudo docker pull nousresearch/hermes-agent@sha256:ddd4943cdf27b97202d3d045490bc4413cddfffd7d91ba7b04f06964b977ec6f && sudo mkdir -p /opt/fixture'
 tar -C .. -cf - docker/start.py profiles plugins/ticket-roles tests iac/demo.sh iac/merge_config.py | guest 'sudo tar -xf - -C /opt/fixture && sudo chmod -R a+rX /opt/fixture'
-guest 'sudo docker run --rm -i --user hermes --entrypoint /bin/bash nousresearch/hermes-agent:latest -se' <<'PROBE'
+guest 'sudo docker run --rm -i --user hermes --entrypoint /bin/bash nousresearch/hermes-agent@sha256:ddd4943cdf27b97202d3d045490bc4413cddfffd7d91ba7b04f06964b977ec6f -se' <<'PROBE'
 id
 cat /etc/os-release
 command -v hermes
