@@ -5,7 +5,7 @@
   gather_facts: false
   tasks:
     - name: Confirm the CI image is loaded
-      ansible.builtin.command: docker image inspect hermes-kanban:ci
+      ansible.builtin.command: docker image inspect nousresearch/hermes-agent:0.22.6
       changed_when: false
     - name: Check for the fixture container
       ansible.builtin.command: docker container inspect hermes-kanban-ci
@@ -15,7 +15,13 @@
     - name: Run one gateway with all three profiles
       ansible.builtin.command: >-
         docker run --detach --init --name hermes-kanban-ci
-        --env HERMES_FIXTURE=1 hermes-kanban:ci
+        --user hermes --env HOME=/opt/data --env HERMES_HOME=/opt/data
+        --env HERMES_FIXTURE=1
+        --volume /opt/fixture:/opt/bundle:ro
+        --health-cmd "python3 -c 'import socket; socket.create_connection((\"127.0.0.1\",9119),3).close()'"
+        --health-interval 10s --health-timeout 5s --health-start-period 120s
+        --entrypoint /opt/hermes/.venv/bin/python
+        nousresearch/hermes-agent:0.22.6 /opt/bundle/docker/start.py
       when: existing.rc != 0
     - name: Wait for container health
       ansible.builtin.command: docker container inspect hermes-kanban-ci
@@ -28,7 +34,7 @@
       ansible.builtin.assert:
         that:
           - info.State.Health.Status == 'healthy'
-          - info.Config.User == 'ubuntu'
+          - info.Config.User == 'hermes'
           - not info.HostConfig.Privileged
           - info.RestartCount == 0
       vars:

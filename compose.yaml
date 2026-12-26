@@ -1,9 +1,19 @@
 services:
   hermes:
-    build: .
+    image: nousresearch/hermes-agent:0.22.6
+    user: hermes
+    entrypoint: ["/opt/hermes/.venv/bin/python", "/opt/bundle/start.py"]
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import socket; socket.create_connection(('127.0.0.1',9119),3).close()"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 120s
     init: true
     restart: unless-stopped
     environment:
+      HOME: /opt/data
+      HERMES_HOME: /opt/data
       MODEL_URL: ${MODEL_URL:?Set MODEL_URL}
       MODEL_ORCHESTRATOR: ${MODEL_ORCHESTRATOR:?Set MODEL_ORCHESTRATOR}
       MODEL_IMPLEMENTER: ${MODEL_IMPLEMENTER:?Set MODEL_IMPLEMENTER}
@@ -11,11 +21,13 @@ services:
     secrets:
       - model_key
     volumes:
-      - hermes_data:/home/ubuntu/.hermes
-      - workspace:/home/ubuntu/workspace
+      - hermes_data:/opt/data
+      - ./docker/start.py:/opt/bundle/start.py:ro
+      - ./iac/merge_config.py:/opt/bundle/iac/merge_config.py:ro
+      - ./profiles:/opt/bundle/profiles:ro
+      - ./plugins/ticket-roles:/opt/bundle/plugins/ticket-roles:ro
 secrets:
   model_key:
     file: ${MODEL_KEY_FILE:?Set MODEL_KEY_FILE}
 volumes:
   hermes_data:
-  workspace:

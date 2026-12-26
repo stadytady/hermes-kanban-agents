@@ -7,7 +7,7 @@ import sys
 
 import yaml
 
-root = Path(__file__).resolve().parent
+root = Path('/opt/bundle')
 sys.path.insert(0, str(root / "iac"))
 from merge_config import apply
 
@@ -28,6 +28,8 @@ for role in ("default", "orchestrator", "implementer", "reviewer"):
         settings = {"kanban": {"dispatch_in_gateway": True, "dispatch_interval_seconds": 60}}
     else:
         profile = state / "profiles" / role
+        if not (profile / "config.yaml").exists():
+            subprocess.run(["hermes", "profile", "create", role, "--no-alias", "--no-credentials"], check=True)
         source = root / "profiles" / role
         settings = yaml.safe_load((source / "config.example.yaml").read_text())
         shutil.copyfile(source / "SOUL.md", profile / "SOUL.md")

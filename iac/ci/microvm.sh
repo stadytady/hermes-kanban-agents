@@ -86,6 +86,14 @@ until guest true 2>/dev/null; do
 done
 guest 'timeout 240 cloud-init status --wait && uname -a && cat /etc/os-release'
 guest 'sudo apt-get update -qq && sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends docker.io docker-cli && sudo systemctl start docker'
-echo "Loading Docker image into the disposable guest"
-docker save hermes-kanban:ci | gzip -1 | guest 'sudo docker load'
+echo "Pulling the prebuilt Hermes image inside the disposable guest"
+guest 'sudo docker pull nousresearch/hermes-agent:0.22.6 && sudo mkdir -p /opt/fixture'
+tar -C .. -cf - docker/start.py profiles plugins/ticket-roles tests iac/demo.sh iac/merge_config.py | guest 'sudo tar -xf - -C /opt/fixture && sudo chmod -R a+rX /opt/fixture'
+guest 'sudo docker run --rm -i --user hermes --entrypoint /bin/bash nousresearch/hermes-agent:0.22.6 -se' <<'PROBE'
+id
+command -v hermes
+command -v setpriv
+command -v cc
+/opt/hermes/.venv/bin/python -c 'import yaml,ctypes; ctypes.CDLL("libseccomp.so.2")'
+PROBE
 molecule test -s default

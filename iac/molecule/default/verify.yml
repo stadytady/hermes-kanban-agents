@@ -15,17 +15,17 @@
           - |
             import os, pathlib, stat
             for role in ("orchestrator", "implementer", "reviewer"):
-                f = pathlib.Path.home()/".hermes"/"profiles"/role/"config.yaml"
+                f = pathlib.Path("/opt/data/profiles")/role/"config.yaml"
                 assert f.stat().st_uid == os.getuid() != 0
                 assert stat.S_IMODE(f.stat().st_mode) == 0o600
     - name: Check tool access, transitions and isolated compilation inside Docker
-      ansible.builtin.command: docker exec hermes-kanban-ci bash /opt/bundle/tests/run.sh
+      ansible.builtin.command: docker exec -e PROFILES_ROOT=/opt/data/profiles hermes-kanban-ci bash /opt/bundle/tests/run.sh
       register: roles_result
       failed_when: roles_result.rc != 0 or roles_result.stdout.count('role tests OK') != 3
     - name: Run mock API, dispatcher, local Git and independent review inside Docker
       ansible.builtin.command: >-
-        docker exec -e MOCK_HERMES_FIXTURE=/home/ubuntu/.hermes
-        hermes-kanban-ci python3 -u /opt/bundle/tests/mock_kanban.py
+        docker exec -e MOCK_HERMES_FIXTURE=/opt/data
+        hermes-kanban-ci /opt/hermes/.venv/bin/python -u /opt/bundle/tests/mock_kanban.py
       register: mock
       failed_when: >-
         mock.rc != 0 or 'PASS: mock Kanban delivery' not in mock.stdout
