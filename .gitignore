@@ -1,5 +1,8 @@
 .env
 .env.*
+!.env.example
+compose.override.yaml
+compose.override.yml
 *.pem
 *.key
 **/config.yaml

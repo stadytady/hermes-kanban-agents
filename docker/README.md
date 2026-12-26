@@ -33,4 +33,28 @@ docker compose logs --tail 60 hermes
 
 Для рабочего проекта отдельно подготовьте Git-репозиторий и разрешения внутри контейнера. В тикете укажите путь, доступный внутри контейнера. Docker-сокет хоста и SSH-ключи автоматически не подключаются.
 
+Для отдельного checkout добавьте локальный `compose.override.yaml` в корень проекта. Если файл уже есть, объедините настройки с существующими. Пример даёт исполнителю доступ на запись только в выбранный каталог хоста.
+
+```yaml
+services:
+  hermes:
+    volumes:
+      - type: bind
+        source: /absolute/path/to/dedicated-checkout
+        target: /workspace/project
+        bind:
+          create_host_path: false
+```
+
+Используйте самостоятельный клон с каталогом `.git` внутри него. У связанного worktree файл `.git` может ссылаться на отсутствующий в контейнере путь. Перед запуском убедитесь, что пользователь контейнера имеет доступ к файлам. Не отключайте проверку владельца Git глобально.
+
+```bash
+docker compose config --quiet
+docker compose up -d --wait --wait-timeout 240
+docker compose exec -T hermes git -C /workspace/project status --short --branch
+docker compose exec -T hermes git -C /workspace/project remote
+```
+
+В карточке укажите `dir:/workspace/project`. Для этого общего каталога выполняйте задачи последовательно. Рабочая ветка и публикация требуют настроенного Git-автора и отдельной авторизации с минимальными правами. Ревьюер не может обращаться к сетевому origin из `review_check`. Для независимой сверки опубликованного SHA подготовьте подтверждение из доверенной CI-системы.
+
 В [GitHub Actions](../.github/workflows/ci.yml) временная Ubuntu microVM запускает Docker с `HERMES_FIXTURE=1`. Ключей моделей в ней нет. Тест использует отдельную доску, локальный HTTP-сервер и локальный Git. В CI проверяются синтаксис Compose и фактический запуск контейнера через Molecule. Продакшен-конфигурация провайдера в этом тесте не используется.
