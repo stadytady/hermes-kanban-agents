@@ -5,7 +5,7 @@
   gather_facts: false
   tasks:
     - name: Confirm the CI image is loaded
-      ansible.builtin.command: docker image inspect nousresearch/hermes-agent:0.22.6
+      ansible.builtin.command: docker image inspect nousresearch/hermes-agent:latest
       changed_when: false
     - name: Check for the fixture container
       ansible.builtin.command: docker container inspect hermes-kanban-ci
@@ -21,7 +21,7 @@
         --health-cmd "python3 -c 'import socket; socket.create_connection((\"127.0.0.1\",9119),3).close()'"
         --health-interval 10s --health-timeout 5s --health-start-period 120s
         --entrypoint /opt/hermes/.venv/bin/python
-        nousresearch/hermes-agent:0.22.6 /opt/bundle/docker/start.py
+        nousresearch/hermes-agent:latest /opt/bundle/docker/start.py
       when: existing.rc != 0
     - name: Wait for container health
       ansible.builtin.command: docker container inspect hermes-kanban-ci

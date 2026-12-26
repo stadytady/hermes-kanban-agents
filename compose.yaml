@@ -1,6 +1,6 @@
 services:
   hermes:
-    image: nousresearch/hermes-agent:0.22.6
+    image: nousresearch/hermes-agent:latest
     user: hermes
     entrypoint: ["/opt/hermes/.venv/bin/python", "/opt/bundle/start.py"]
     healthcheck:

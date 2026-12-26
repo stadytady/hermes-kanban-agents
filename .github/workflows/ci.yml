@@ -24,6 +24,6 @@ jobs:
       - name: Check Compose and the official image
         run: |
           MODEL_URL=http://127.0.0.1:1/v1 MODEL_KEY_FILE=/dev/null MODEL_ORCHESTRATOR=demo MODEL_IMPLEMENTER=demo MODEL_REVIEWER=demo docker compose config --quiet
-          docker manifest inspect nousresearch/hermes-agent:0.22.6 >/dev/null
+          docker buildx imagetools inspect nousresearch/hermes-agent:latest
       - name: Boot Ubuntu microVM and test Hermes
         run: bash iac/ci/microvm.sh
