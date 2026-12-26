@@ -1,0 +1,4 @@
+name: ticket-roles
+version: "1.0.0"
+description: Enforce Kanban role boundaries and provide read-only checks to reviewers.
+provides_hooks: [pre_tool_call]
