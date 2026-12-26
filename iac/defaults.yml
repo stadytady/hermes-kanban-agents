@@ -1,0 +1,16 @@
+hermes_user: hermes-kanban
+target_home: "/home/{{ hermes_user }}"
+state_dir: "{{ target_home }}/.hermes"
+hermes_cli: "{{ target_home }}/.local/bin/hermes"
+hermes_revision: 3158e0779add50282a6fa69e16e4eb2a26a9a623
+installer_sha256: 834210f073bf44b46d7831cb909287a5582de9dcad322c76e8fd7a70339faa39
+roles_list: [orchestrator, implementer, reviewer]
+dispatch_seconds: 60
+gateway_port: 9119
+create_demo: true
+model_key: "{{ lookup('ansible.builtin.env', 'HERMES_MODEL_KEY') }}"
+model_keys: {}
+runtime_env:
+  HOME: "{{ target_home }}"
+  HERMES_HOME: "{{ state_dir }}"
+  PATH: "{{ target_home }}/.local/bin:/usr/local/bin:/usr/bin:/bin"

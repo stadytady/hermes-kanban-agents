@@ -1,0 +1,22 @@
+[Unit]
+Description=Hermes Kanban Gateway
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User={{ hermes_user }}
+WorkingDirectory={{ target_home }}
+Environment="HOME={{ target_home }}"
+Environment="HERMES_HOME={{ state_dir }}"
+Environment="PATH={{ runtime_env.PATH }}"
+ExecStart={{ hermes_cli }} gateway run --external-supervisor --listen 127.0.0.1:{{ gateway_port }}
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=90
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

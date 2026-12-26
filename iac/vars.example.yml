@@ -1,0 +1,16 @@
+# OpenAI-compatible endpoint. Use IDs available from your provider.
+model_url: https://api.example.org/v1
+models:
+  orchestrator: qwen/qwen4-35b-a3b
+  implementer: "~z-ai/glm-flash-latest"
+  reviewer: deepseek/deepseek-v4.1-flash-1214
+# Set in an encrypted vars file, or supply HERMES_MODEL_KEY on the controller.
+# model_key: ...
+# Optional per-profile keys instead of one shared key:
+# model_keys:
+#   orchestrator: ...
+#   implementer: ...
+#   reviewer: ...
+dispatch_seconds: 60
+gateway_port: 9119
+create_demo: true

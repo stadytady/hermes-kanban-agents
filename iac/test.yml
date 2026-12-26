@@ -1,0 +1,30 @@
+- name: Exercise configuration without sudo or a live gateway
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    state_dir: "{{ target_home }}/.hermes"
+    roles_list: [orchestrator, implementer, reviewer]
+    dispatch_seconds: 60
+    create_demo: true
+    model_keys: {}
+    runtime_env:
+      HOME: "{{ target_home }}"
+      HERMES_HOME: "{{ state_dir }}"
+      PATH: "{{ hermes_cli | dirname }}:/usr/local/bin:/usr/bin:/bin"
+    target_home: "{{ playbook_dir }}/.test-home"
+    hermes_cli: "{{ lookup('pipe', 'command -v hermes') }}"
+    model_url: http://127.0.0.1:1/v1
+    model_key: fixture-only
+    models:
+      orchestrator: demo
+      implementer: demo
+      reviewer: demo
+  environment: "{{ runtime_env }}"
+  tasks:
+    - ansible.builtin.import_tasks: validate.yml
+    - ansible.builtin.import_tasks: configure.yml
+  handlers:
+    - name: Restart gateway
+      ansible.builtin.debug:
+        msg: Offline test mode, no service management

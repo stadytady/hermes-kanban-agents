@@ -1,0 +1,39 @@
+- name: Ensure private state directory
+  ansible.builtin.file:
+    path: "{{ state_dir }}"
+    state: directory
+    mode: '0700'
+- name: Provision root and worker profiles
+  ansible.builtin.include_tasks: profile.yml
+  loop: "{{ ['default'] + roles_list }}"
+  loop_control:
+    loop_var: profile
+- name: Initialize shared board once
+  ansible.builtin.command:
+    argv: ["{{ hermes_cli }}", kanban, init]
+    creates: "{{ state_dir }}/kanban.db"
+- name: Check CLI and board
+  ansible.builtin.command:
+    argv: ["{{ hermes_cli }}", kanban, list]
+  changed_when: false
+  no_log: true
+- name: Set up optional local Git fixture
+  ansible.builtin.script:
+    cmd: demo.sh
+    executable: /bin/bash
+    creates: "{{ state_dir }}/.demo-ready"
+  when: create_demo | bool
+- name: Install role checks
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../tests/"
+    dest: "{{ target_home }}/kanban-tests/"
+    directory_mode: '0700'
+    mode: '0600'
+- name: Test tool schemas, lifecycle permissions and isolated compilation
+  ansible.builtin.command:
+    argv: [/bin/bash, "{{ target_home }}/kanban-tests/run.sh"]
+  environment:
+    PROFILES_ROOT: "{{ state_dir }}/profiles"
+    PATH: "{{ hermes_cli | dirname }}:{{ runtime_env.PATH }}"
+    HOME: "{{ target_home }}"
+  changed_when: false

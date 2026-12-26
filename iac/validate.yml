@@ -1,0 +1,14 @@
+- name: Validate required settings
+  ansible.builtin.assert:
+    that:
+      - model_url is match('^https?://[^ @]+$')
+      - "'example.org' not in model_url"
+      - dispatch_seconds | int > 0
+      - models.keys() | list | sort == roles_list | sort
+- name: Validate model IDs and credentials without printing them
+  ansible.builtin.assert:
+    that:
+      - models[item] | trim | length > 0
+      - model_keys.get(item, model_key) | trim | length > 0
+  loop: "{{ roles_list }}"
+  no_log: true

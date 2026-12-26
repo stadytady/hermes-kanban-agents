@@ -1,0 +1,37 @@
+- name: Create profile through the Hermes CLI
+  ansible.builtin.command:
+    argv: ["{{ hermes_cli }}", profile, create, "{{ profile }}", --no-alias, --no-credentials]
+    creates: "{{ state_dir }}/profiles/{{ profile }}/config.yaml"
+  when: profile != 'default'
+- name: Install role contract
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../profiles/{{ profile }}/SOUL.md"
+    dest: "{{ state_dir }}/profiles/{{ profile }}/SOUL.md"
+    mode: '0600'
+  when: profile != 'default'
+  notify: Restart gateway
+- name: Install a separate plugin copy per profile
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../plugins/ticket-roles/"
+    dest: "{{ state_dir }}/profiles/{{ profile }}/plugins/ticket-roles/"
+    directory_mode: '0700'
+    mode: '0600'
+  when: profile != 'default'
+  notify: Restart gateway
+- name: Manage dedicated profile settings
+  vars:
+    model_role: "{{ 'orchestrator' if profile == 'default' else profile }}"
+    config_dir: "{{ state_dir if profile == 'default' else state_dir ~ '/profiles/' ~ profile }}"
+    base_config: "{{ {'kanban': {'dispatch_in_gateway': true, 'dispatch_interval_seconds': dispatch_seconds | int}} if profile == 'default' else (lookup('file', playbook_dir ~ '/../profiles/' ~ profile ~ '/config.example.yaml') | from_yaml) }}"
+    provider:
+      provider: custom
+      default: "{{ models[model_role] }}"
+      base_url: "{{ model_url }}"
+      api_key: "{{ model_keys.get(model_role, model_key) }}"
+  ansible.builtin.copy:
+    dest: "{{ config_dir }}/config.yaml"
+    content: "{{ base_config | combine({'model': provider}) | to_nice_yaml(indent=2, width=4096) }}"
+    mode: '0600'
+  no_log: true
+  diff: false
+  notify: Restart gateway

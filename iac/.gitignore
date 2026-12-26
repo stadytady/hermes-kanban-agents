@@ -1,0 +1,6 @@
+inventory.yml
+vars.yml
+secrets.yml
+.test-home/
+*.retry
+*.vault
