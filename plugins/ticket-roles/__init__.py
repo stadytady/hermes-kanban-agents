@@ -9,39 +9,161 @@ ALLOWED = {
     "reviewer": COMMON | {"review_check","kanban_request_changes","kanban_complete"},
 }
 
-def allow_complete():
+
+ANALYSIS = "Analysis only. No file changes, commits, push or review."
+RISKS = ("LOW", "MEDIUM", "HIGH")
+MAX_FAILURES = 3
+SHA = re.compile(r"(?:[a-f0-9]{40}|[a-f0-9]{64})")
+
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def text_field(obj, key):
+    value = obj.get(key)
+    require(isinstance(value, str) and value.strip(), f"Missing text field: {key}")
+    return value
+
+
+def specification(body):
+    require(isinstance(body, str), "Missing task body")
+    risks = re.findall(r"^Risk: (LOW|MEDIUM|HIGH)[ \t]*$", body, re.M)
+    codes = re.findall(r"^(AC-[0-9]{2,}):[ \t]+\S", body, re.M)
+    require(len(risks) == 1, "Include exactly one line Risk: LOW, MEDIUM or HIGH")
+    require(codes and len(codes) == len(set(codes)), "Use unique lines AC-01: expected behavior")
+    return risks[0], set(codes)
+
+
+def validate_report(report, risk, codes, *, negative=False):
+    require(isinstance(report, dict), "Expected structured metadata")
+    text_field(report, "branch")
+    require(SHA.fullmatch(text_field(report, "commit")), "Full lowercase Git SHA required")
+    level = report.get("risk")
+    require(level in RISKS and RISKS.index(level) >= RISKS.index(risk), "Risk cannot be downgraded")
+    criteria = report.get("criteria")
+    require(isinstance(criteria, dict) and set(criteria) == codes, "Cover exactly the ticket AC IDs")
+    allowed = ("PASS", "FAIL", "UNVERIFIED") if negative else ("PASS",)
+    require(all(v in allowed for v in criteria.values()), "Invalid or unverified criteria")
+    tests = report.get("tests")
+    require(isinstance(tests, list) and tests, "Provide test evidence")
+    for test in tests:
+        require(isinstance(test, dict), "Expected a test object")
+        text_field(test, "command")
+        text_field(test, "result")
+        require(type(test.get("exit_code")) is int, "Use an integer exit_code")
+        require(negative or test["exit_code"] == 0, "Resolve failed checks before handoff or approval")
+    return level
+
+
+def review_report(report, submitted, risk, codes, verdict):
+    negative = verdict != "APPROVE"
+    floor = validate_report(submitted, risk, codes)
+    level = validate_report(report, floor, codes, negative=negative)
+    require(report.get("verdict") == verdict, f"Expected verdict {verdict}")
+    for key in ("branch", "commit"):
+        require(report[key] == submitted[key], f"{key} differs from latest submission")
+    if level != "LOW":
+        for key in ("independent", "regression"):
+            text_field(report, key)
+    if level == "HIGH":
+        for key in ("security", "rollback"):
+            text_field(report, key)
+    findings = report.get("findings")
+    require(isinstance(findings, list), "Include findings, even when empty")
+    blocker = False
+    for finding in findings:
+        require(isinstance(finding, dict), "Invalid finding")
+        severity = text_field(finding, "severity")
+        require(severity in ("CRITICAL", "MAJOR", "MINOR", "SUGGESTION", "NITPICK"), "Unknown severity")
+        for key in ("location", "impact", "fix", "verify"):
+            text_field(finding, key)
+        if severity == "MINOR":
+            require(type(finding.get("blocking")) is bool, "Declare whether MINOR is blocking")
+        blocks = severity in ("CRITICAL", "MAJOR") or (severity == "MINOR" and finding["blocking"])
+        require(not finding.get("blocking") or blocks, "Style alone cannot block acceptance")
+        blocker |= blocks
+    require(blocker == negative, "Negative verdicts need a blocking finding; approvals must have none")
+
+
+def transition(role, tool, args):
     import sqlite3
     tid = os.environ.get("HERMES_KANBAN_TASK")
+    require(tid and args.get("task_id", tid) == tid, "Use the current dispatched task")
     db = Path(os.environ["HERMES_KANBAN_DB"]).resolve(strict=True)
-    with sqlite3.connect(db.as_uri()+"?mode=ro", uri=True) as conn:
-        row = conn.execute("select body from tasks where id=? and assignee=? and status='running'",(tid,ROLE)).fetchone()
-        if not row:
-            return False
-        review = conn.execute("select 1 from task_events where task_id=? and kind='review_requested'",(tid,)).fetchone()
-        if ROLE == "reviewer":
-            return bool(review)
-        if ROLE == "implementer":
-            return not review and "Analysis only. No file changes, commits, push or review." in (row[0] or "").splitlines()
-        return not review
+    with sqlite3.connect(db.as_uri() + "?mode=ro", uri=True) as conn:
+        row = conn.execute("SELECT body FROM tasks WHERE id=? AND assignee=? AND status='running'",
+                           (tid, role)).fetchone()
+        require(row, "Requires your own running task")
+        body = (row[0] or "").replace("\r\n", "\n")
+        review = conn.execute(
+            "SELECT r.metadata FROM task_events e LEFT JOIN task_runs r "
+            "ON r.id=e.run_id AND r.task_id=e.task_id "
+            "WHERE e.task_id=? AND e.kind='review_requested' ORDER BY e.id DESC LIMIT 1",
+            (tid,)).fetchone()
+        failures = conn.execute(
+            "SELECT count(*) FROM task_events WHERE task_id=? AND kind='changes_requested'",
+            (tid,)).fetchone()[0]
+    if role == "orchestrator":
+        require(not review, "Only planning cards can be closed here")
+        return
+    if role == "implementer" and tool == "kanban_complete":
+        require(not review and ANALYSIS in body.splitlines(), "Code requires reviewer approval")
+        return
+    require(ANALYSIS not in body.splitlines(), "Analysis-only task cannot enter code review")
+    risk, codes = specification(body)
+    if role == "implementer":
+        require(args.get("reviewer") == "reviewer", "Route to reviewer")
+        text_field(args, "summary")
+        report = args.get("metadata")
+        validate_report(report, risk, codes)
+        text_field(report, "base")
+        return
+    require(review and review[0], "No recorded submission metadata; block and clarify")
+    submitted = json.loads(review[0])
+    if tool == "kanban_complete":
+        text_field(args, "summary")
+        report = args.get("metadata")
+        review_report(report, submitted, risk, codes, "APPROVE")
+        # Use the same restricted execution path as the reviewer's checks.
+        probe = json.loads(run_check({"command": "git rev-parse --verify HEAD && git diff --quiet HEAD --"}))
+        require(probe.get("exit_code") == 0 and probe["output"].strip() == submitted["commit"],
+                "Checkout changed or unavailable. Verify the submitted SHA and tracked files.")
+    else:
+        if tool == "kanban_request_changes":
+            require(failures < MAX_FAILURES - 1,
+                    "Third failed review: use kanban_block with an ESCALATE report for a human")
+            verdict = "REQUEST_CHANGES"
+        else:
+            require(failures >= MAX_FAILURES - 1, "Escalate after two prior returns")
+            verdict = "ESCALATE"
+        review_report(json.loads(text_field(args, "reason")), submitted, risk, codes, verdict)
+
 
 def guard(tool_name="", args=None, **kw):
     a = args or {}
-    ok = tool_name in ALLOWED.get(ROLE,set())
-    if tool_name == "kanban_create":
-        ok = ok and a.get("assignee") == "implementer"
-    if tool_name == "kanban_request_review":
-        ok = ok and a.get("reviewer") == "reviewer"
-    if tool_name == "kanban_complete":
-        try:
-            ok = ok and allow_complete()
-        except Exception:
-            ok = False
-    if tool_name == "terminal":
-        cmd = str(a.get("command",""))
-        if re.search(r"\bgit\s+(merge\b|push\b[^;&|\n]*(?:\bmain\b|\bmaster\b|--force|--mirror|--all))|\bgh\s+pr\s+merge\b|\bhermes\s+kanban\b",cmd):
-            ok = False
-    if not ok:
-        return {"action":"block","message":f"{ROLE} cannot use {tool_name} for this operation. Follow SOUL.md."}
+    if tool_name not in ALLOWED.get(ROLE, set()):
+        return {"action": "block", "message": f"{ROLE} cannot use {tool_name}"}
+    try:
+        if tool_name == "kanban_create":
+            require(a.get("assignee") == "implementer", "Assign child to implementer")
+            body = text_field(a, "body")
+            if ANALYSIS not in body.splitlines():
+                specification(body.replace("\r\n", "\n"))
+        if tool_name in ("kanban_request_review", "kanban_complete", "kanban_request_changes"):
+            transition(ROLE, tool_name, a)
+        if ROLE == "reviewer" and tool_name == "kanban_block" and str(a.get("reason", "")).lstrip().startswith("{"):
+            transition(ROLE, tool_name, a)
+        if tool_name == "terminal":
+            cmd = str(a.get("command", ""))
+            if re.search(r"\bgit\s+(merge\b|push\b[^;&|\n]*(?:\bmain\b|\bmaster\b|--force|--mirror|--all))|\bgh\s+pr\s+merge\b|\bhermes\s+kanban\b", cmd):
+                raise ValueError("Disallowed Git or board command")
+    except (ValueError, TypeError) as exc:
+        return {"action": "block", "message": str(exc)}
+    except Exception:
+        return {"action": "block", "message": "Could not verify task state. Read the card or report a blocker."}
+
 
 def run_check(args, **kw):
     try:

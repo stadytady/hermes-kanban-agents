@@ -1,6 +1,7 @@
 """Run real Hermes Kanban workers against a scripted loopback model."""
 import json
 import signal
+import sys
 import os
 from pathlib import Path
 import shutil
@@ -28,35 +29,50 @@ def rows(sql):
 
 
 def answer(role, messages):
-    calls = [c["function"]["name"] for m in messages if m["role"] == "assistant"
-             for c in m.get("tool_calls") or []]
-    if "kanban_show" not in calls:
+    calls = traces[role]
+    if not calls:
         return "kanban_show", {}
     if role == "orchestrator":
         if "kanban_create" not in calls:
             return "kanban_create", dict(
                 assignee="implementer", parents=[parent], workspace_kind="dir",
                 workspace_path=str(repo), title="Mock delivery",
-                body=f"Create ready.txt in {repo} from main, containing ready. Push mock/task and request review.")
+                body=f"Create ready.txt in {repo} from main. Push mock/task.\n"
+                     "Risk: MEDIUM\nAC-01: file contains exactly one line ready with a newline.")
         return "kanban_complete", {"summary": "Planning complete, check ready.txt"}
+    failing = scenario == "escalate" or (scenario == "rework" and attempt == 1)
+    if role == "implementer" and "terminal" not in calls:
+        switch = "git switch -c mock/task && " if attempt == 1 else ""
+        extra = f"echo extra-{attempt} >> ready.txt && " if failing else ""
+        return "terminal", {"command": switch + "echo ready > ready.txt && " + extra +
+                "grep -qx ready ready.txt && git add ready.txt && git commit -m fixture && "
+                "git push -u origin mock/task && git rev-parse HEAD"}
+    sha = run("git", "rev-parse", "HEAD", cwd=repo)
+    if sha == base or run("git", "rev-parse", "refs/heads/mock/task", cwd=origin) != sha:
+        raise RuntimeError("The mock branch was not published")
+    facts = dict(branch="mock/task", base="main", commit=sha, risk="MEDIUM", criteria={"AC-01":"PASS"})
     if role == "implementer":
-        if "terminal" not in calls:
-            return "terminal", {"command": "git switch -c mock/task && echo ready > ready.txt && "
-                    "grep -qx ready ready.txt && git add ready.txt && git commit -m fixture && "
-                    "git push -u origin mock/task && git rev-parse HEAD"}
-        sha = run("git", "rev-parse", "HEAD", cwd=repo)
-        if sha == base or run("git", "rev-parse", "refs/heads/mock/task", cwd=origin) != sha:
-            raise RuntimeError("The mock branch was not published")
-        return "kanban_request_review", dict(reviewer="reviewer", summary="Published fixture",
-            metadata=dict(branch="mock/task", base="main", commit=sha,
-                          tests=[dict(command="grep -qx ready ready.txt", exit_code=0)]))
+        facts["tests"] = [dict(command="grep -qx ready ready.txt",exit_code=0,result="Matched line")]
+        return "kanban_request_review", dict(reviewer="reviewer",summary="Published fixture",metadata=facts)
+    # The author's grep misses extra lines. Compare the entire file independently.
+    qa = 'echo ready > "$TMPDIR/expected" && cmp "$TMPDIR/expected" ready.txt'
     if "review_check" not in calls:
-        sha = run("git", "rev-parse", "refs/heads/mock/task", cwd=origin)
         return "review_check", {"command": f'test "$(git rev-parse HEAD)" = {sha} && '
-                'git diff main...HEAD && grep -qx ready ready.txt && echo VERIFIED_MOCK'}
-    if not any("VERIFIED_MOCK" in str(m.get("content")) for m in messages if m["role"] == "tool"):
-        raise RuntimeError("Reviewer did not verify the file")
-    return "kanban_complete", {"summary": "Approved mock/task after independent check"}
+                'git diff --stat main...HEAD && (' + qa + ') && echo EXACT_MATCH || echo MISMATCH'}
+    evidence = next((str(m.get("content")) for m in reversed(messages) if m["role"] == "tool"), "")
+    if ("MISMATCH" if failing else "EXACT_MATCH") not in evidence:
+        raise RuntimeError("Independent verification did not match the scenario")
+    facts.update(independent="Compare every byte", regression="Diff limited to ready.txt",
+                 tests=[dict(command=qa,exit_code=int(failing),result="extra line" if failing else "identical")],
+                 findings=[])
+    if not failing:
+        return "kanban_complete", dict(summary="Approved exact content",metadata=facts | dict(verdict="APPROVE"))
+    facts["criteria"]["AC-01"] = "FAIL"
+    facts["findings"].append(dict(severity="MAJOR",location="ready.txt:2",impact="unexpected second line",
+                                  fix="remove extra line",verify=qa))
+    final = attempt == 3
+    facts["verdict"] = "ESCALATE" if final else "REQUEST_CHANGES"
+    return ("kanban_block" if final else "kanban_request_changes"), {"reason":json.dumps(facts)}
 
 
 class Mock(BaseHTTPRequestHandler):
@@ -75,7 +91,7 @@ class Mock(BaseHTTPRequestHandler):
                 raise ValueError("Unexpected endpoint or model")
             message = {"role": "assistant", "content": "Done"}
             reason = "stop"
-            if data.get("tools") and traces[role][-1:] not in (["kanban_complete"], ["kanban_request_review"]):
+            if data.get("tools") and traces[role][-1:] not in (["kanban_complete"], ["kanban_request_review"], ["kanban_request_changes"], ["kanban_block"]):
                 name, args = answer(role, data["messages"])
                 if name not in [t["function"]["name"] for t in data["tools"]]:
                     raise RuntimeError(f"Missing tool {name}")
@@ -110,7 +126,7 @@ class Mock(BaseHTTPRequestHandler):
 
 
 def exercise(server):
-    global parent, base
+    global parent, base, attempt
     state.mkdir(mode=0o700)
     for name in ("cache", "installs"):
         if (FIXTURE / name).is_dir():
@@ -137,31 +153,44 @@ def exercise(server):
     run("hermes", "kanban", "create", "Mock planning", "--workspace", "dir:" + str(repo),
         "--assignee", "orchestrator", "--body", "Plan a ready.txt file in " + str(repo))
     [(parent,)] = rows("SELECT id FROM tasks")
-    for role in ROLES:
+    rounds = {"approve":1, "rework":2, "escalate":3}[scenario]
+    sequence = ["orchestrator"] + ["implementer","reviewer"] * rounds
+    for index, role in enumerate(sequence):
+        attempt = (index+1)//2
+        traces[role].clear()
+        print(scenario, role, attempt, flush=True)
         print(run("hermes", "kanban", "dispatch", "--max", "1"), flush=True)
-        for _ in range(90):
+        expected = ("reviewer","blocked" if scenario == "escalate" else "done")
+        if role == "orchestrator":
+            expected = ("orchestrator","done")
+        elif role == "implementer":
+            expected = ("reviewer","review")
+        elif attempt < rounds:
+            expected = ("implementer","ready")
+        for _ in range(150):
             tasks = dict(rows("SELECT assignee,status FROM tasks"))
-            if errors or "blocked" in tasks.values() or rows("SELECT 1 FROM task_events WHERE kind='worker_lost'"):
+            if errors or rows("SELECT 1 FROM task_events WHERE kind='worker_lost'"):
                 raise RuntimeError((tasks, errors))
-            if len(rows("SELECT 1 FROM task_events WHERE kind='worker_result'")) < ROLES.index(role) + 1:
-                time.sleep(1)
-                continue
-            if role == "implementer" and tasks.get("reviewer") == "review":
-                break
-            if tasks.get(role) == "done":
+            if len(rows("SELECT 1 FROM task_events WHERE kind='worker_result'")) >= index + 1:
+                if tasks.get(expected[0]) != expected[1]:
+                    raise RuntimeError((tasks, expected, traces))
                 break
             time.sleep(1)
         else:
             raise TimeoutError((tasks, traces))
-    if errors:
-        raise RuntimeError(errors)
-    assert tasks == {"orchestrator": "done", "reviewer": "done"}
+    assert not errors, errors
     assert rows("SELECT count(*) FROM tasks") == [(2,)]
-    assert rows("SELECT count(*) FROM task_events WHERE kind='review_requested'") == [(1,)]
+    assert rows("SELECT count(*) FROM task_events WHERE kind='review_requested'") == [(rounds,)]
+    assert rows("SELECT count(*) FROM task_events WHERE kind='changes_requested'") == [(rounds-1,)]
     assert run("git", "rev-parse", "main", cwd=origin) == base
-    assert run("git", "show", "mock/task:ready.txt", cwd=origin) == "ready"
+    if scenario == "escalate":
+        assert "kanban_block" in traces["reviewer"]
+        assert rows("SELECT count(*) FROM tasks WHERE status='blocked'") == [(1,)]
+    else:
+        assert run("git", "show", "mock/task:ready.txt", cwd=origin) == "ready"
+        assert rows("SELECT count(*) FROM tasks WHERE status='done'") == [(2,)]
     assert "review_check" in traces["reviewer"]
-    print("Completed", traces)
+    print("Completed", scenario, traces)
 
 
 def stop_fixture_gateway():
@@ -192,6 +221,7 @@ def stop_fixture_gateway():
 
 
 if __name__ == "__main__":
+    scenario = sys.argv[1] if len(sys.argv) > 1 else "approve"
     with tempfile.TemporaryDirectory() as folder, ThreadingHTTPServer(("127.0.0.1", 0), Mock) as server:
         home = Path(folder)
         state = home / ".hermes"
@@ -212,4 +242,4 @@ if __name__ == "__main__":
         finally:
             server.shutdown()
             stop_fixture_gateway()
-    print("PASS: mock Kanban delivery")
+    print("PASS: mock Kanban delivery", scenario)

@@ -21,12 +21,14 @@ For a bug, reproduce the reported failure when feasible and record expected vers
 ## Implement and verify
 
 1. Inspect the assigned worktree and existing branch before editing. Reuse the Hermes task branch if present. Otherwise create a dedicated branch from the specified base (default main). Record the base SHA. On retry or rework, inspect existing edits, commits, remote tip and prior handoff. Resume the same branch at the last confirmed step. Never duplicate a commit or switch away from unfinished work. Preserve existing work. Never discard changes, force-push or push to the base branch.
-2. Follow project conventions. Make the smallest coherent change that meets the criteria. Cover changed behavior with focused tests where applicable. Avoid unrelated cleanup and system-wide installs unless explicitly requested.
+2. Follow project conventions. Make the smallest coherent change that meets the criteria. Own permanent automated tests for changed behavior. Add unit tests for new logic, a regression test for bug fixes and integration tests for affected interfaces. Check both success and failure paths. Demonstrate the failing case before fixing when feasible. Never weaken assertions, remove tests, hide failures or change CI merely to obtain a pass. Explain genuinely inapplicable tests, such as for spelling fixes. Avoid unrelated cleanup and system-wide installs unless explicitly requested.
 3. Run each required check and relevant surrounding tests. Record exact commands, exit codes, counts when available and concise actual output. Distinguish skipped checks from passes. Fix failures you caused and rerun affected checks. Investigate suspected baseline failures before attributing them to the environment.
 4. Stage only intended changes. Inspect the staged diff for scope, secrets and generated files. Commit with a clear message. Confirm the committed content matches what you tested. Rerun checks if it changed.
 5. Run `git push -u origin <branch>`. Compare `git rev-parse HEAD` with the SHA from `git ls-remote --heads origin refs/heads/<branch>`. Resolve any mismatch before handoff.
 
 ## Hand off the same card
+
+Before handoff, read Risk and every AC-ID. If a code card lacks these, block for a corrected spec. Map every AC to its evidence. In the summary describe the change, earlier failures, limitations and the AC-to-check mapping. Submit only passing final checks. Missing required evidence is a blocker. For LOW documentation tasks run a relevant command such as a link check. Use the assigned risk or raise it. Preserve reviewer-raised risk on rework.
 
 Call `kanban_request_review` with reviewer `reviewer`, a short summary of behavior and limitations, and metadata in this shape. Replace every placeholder with observed values and include one test entry per check.
 
@@ -36,6 +38,8 @@ Call `kanban_request_review` with reviewer `reviewer`, a short summary of behavi
   "base": "<base branch>",
   "base_commit": "<full base SHA>",
   "commit": "<full published SHA>",
+  "risk": "MEDIUM",
+  "criteria": {"AC-01": "PASS"},
   "tests": [
     {"command": "<command>", "exit_code": 0, "result": "<actual output or counts>"}
   ]

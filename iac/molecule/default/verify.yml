@@ -25,12 +25,16 @@
     - name: Run mock API, dispatcher, local Git and independent review inside Docker
       ansible.builtin.command: >-
         docker exec -e MOCK_HERMES_FIXTURE=/opt/data
-        hermes-kanban-ci /opt/hermes/.venv/bin/python -u /opt/bundle/tests/mock_kanban.py
+        hermes-kanban-ci /opt/hermes/.venv/bin/python -u /opt/bundle/tests/mock_kanban.py {{ item }}
+      loop: [approve, rework, escalate]
       register: mock
       failed_when: >-
         mock.rc != 0 or 'PASS: mock Kanban delivery' not in mock.stdout
     - ansible.builtin.debug:
-        var: mock.stdout_lines
+        var: item.stdout_lines
+      loop: "{{ mock.results }}"
+      loop_control:
+        label: "{{ item.item }}"
     - name: Verify the persistent gateway survived without restarting
       ansible.builtin.command: docker inspect hermes-kanban-ci
       register: final
