@@ -1,18 +1,18 @@
-# Инструкции для агента настройки Hermes Kanban
+# Hermes Kanban setup and maintenance
 
-Этот файл предназначен для внешнего агента, работающего с репозиторием. Поведение трёх профилей Hermes задают их собственные `profiles/<role>/SOUL.md`. Ты отвечаешь за настройку, проверку и понятный отчёт пользователю.
+This guide is for the external agent working in this repository. Each Hermes worker follows its own `profiles/<role>/SOUL.md`. The [ticket-roles plugin](plugins/ticket-roles/README.md) checks tool calls at runtime.
 
-## 1. Выбери режим работы
+## 1. Determine the scope
 
-- **Только проект, GitHub или CI.** Не подключайся к серверам, не меняй сервисы, контексты Docker и рабочие доски. Для проверки используй GitHub Actions на разрешённом коммите. Не делай push только ради запуска, если можно использовать разрешённый ручной запуск.
-- **Установить или обновить.** По умолчанию используй корневой `compose.yaml` и готовый образ Nous Research по закреплённому digest. Собственного Dockerfile не требуется. Работай только на целевой машине или Docker-контексте, указанном пользователем.
-- **Без Docker.** Только если пользователь выбрал этот способ, следуй `iac/README.md` для нового Linux-хоста или `NATIVE.md` для ручной установки. Не совмещай два Gateway на одной базе.
+- **Repository, GitHub or CI only.** Stay within the checkout and GitHub. Do not connect to servers, switch Docker contexts, change live services or modify operational boards. Check the workflow for the requested commit. Prefer an authorized manual run over pushing an empty commit.
+- **Install or update.** Use the root `compose.yaml` and the official Nous Research image pinned by digest. No image build is required. Work only on the host or Docker context the user identified.
+- **Native installation.** Use this path only when the user requests it. Follow [the Ansible guide](iac/README.md) for a new Linux host or [the manual guide](NATIVE.md) for an existing installation. Never point two Gateways at the same board database.
 
-Если задача ограничена документацией, кодом или диагностикой, не превращай её в установку. Не используй адреса из примеров как реальные цели.
+Keep documentation, coding and diagnostic tasks within their requested scope. Never use an example address as a real deployment target.
 
-## 2. Проверь окружение до изменений
+## 2. Inspect the target before making changes
 
-Прочитай `README.md`, `compose.yaml`, `docker/start.py` и `docker/README.md`. Проверь состояние репозитория и выбранное окружение. Эти команды предназначены для разрешённой установки:
+Read `README.md`, `compose.yaml`, `docker/start.py` and `docker/README.md`. For an authorized deployment, run these checks from the repository root.
 
 ```bash
 git status --short
@@ -23,27 +23,27 @@ docker compose ls
 docker ps -a --format '{{.Names}} {{.Image}} {{.Status}}'
 ```
 
-Учитывай `DOCKER_HOST`, `DOCKER_CONTEXT`, имя Compose-проекта и локальные override-файлы. Если Docker указывает на другую машину, остановись до уточнения цели. Пути bind-mount должны существовать на хосте Docker. Для новой установки предпочтителен Linux x86-64 с Compose v2. Если Docker отсутствует, установка системных пакетов допустима только в рамках полномочий пользователя.
+Check the effective Docker endpoint, including `DOCKER_HOST`, `DOCKER_CONTEXT`, Compose project name and local override files. If the endpoint differs from the intended host, resolve the discrepancy before connecting. Bind-mount sources must exist on the Docker host. Prefer Linux x86-64 with Compose v2. Install missing system packages only when authorized.
 
-Для существующей установки проверь рабочий каталог, проект, том данных и активные задачи. Сохрани имя проекта, иначе Compose может создать новую пустую доску. При переносе или изменении существующего экземпляра заранее подготовь защищённую резервную копию данных и конфигурации. Не прерывай активные тикеты. Не используй `down -v`, `volume prune`, сброс Git или удаление каталогов для устранения ошибок.
+For an existing deployment, identify the checkout, project, data volume and active tasks. Keep the project name stable to avoid creating an empty board. Prepare a protected backup of state and configuration before migration or changes. Do not interrupt active tickets. Never use `down -v`, `volume prune`, Git resets or directory deletion as troubleshooting shortcuts.
 
-## 3. Собери минимум параметров
+## 3. Collect the missing inputs
 
-Используй уже настроенные значения, не выводя секреты. Если данных нет, задай один короткий вопрос о недостающих пунктах:
+Reuse existing settings without revealing credentials. Ask one concise question covering only the missing items.
 
-- целевая машина или контекст Docker, если цель неоднозначна;
-- URL OpenAI-совместимого API с поддержкой инструментов;
-- один ID модели на все роли либо три ID для планирования, реализации и ревью;
-- абсолютный путь к файлу ключа на целевой машине;
-- только для работы с кодом — путь к отдельному checkout, базовая ветка и разрешённый способ публикации.
+- The intended host or Docker context if ambiguous.
+- The URL of an OpenAI-compatible API with tool calling.
+- One model ID for all roles, or individual IDs for planning, implementation and review.
+- The absolute path to the API key file on the target host.
+- For coding tasks only, a dedicated checkout, base branch and authorized publishing method.
 
-Не запрашивай ключ в чате. Если файла ещё нет, попроси владельца создать его вне репозитория через его менеджер секретов. Если провайдер и ключ ещё не выбраны, выполни доступные проверки с моками и явно укажи, что рабочий экземпляр не настроен.
+Never ask for the key in chat. If needed, ask the owner to provision the file outside the repository through their secret manager. If no provider or key is available, run the authorized mock checks and state that live inference remains unconfigured.
 
-Создай `.env` из `.env.example` только при отсутствии файла. Обновляй только согласованные поля. Для одного ID заполни им все три поля `MODEL_*` соответствующих ролей. В `MODEL_KEY_FILE` хранится путь. Не добавляй ключ в URL, Git, журнал, Docker build args или видимый вывод. Не печатай полный `docker inspect`, `docker compose config`, конфиг профиля либо `.env`. Не запускай shell с трассировкой секретов.
+Create `.env` from `.env.example` only if missing. Preserve unrelated settings. If using one model, assign it to `MODEL_ORCHESTRATOR`, `MODEL_IMPLEMENTER` and `MODEL_REVIEWER`. Set `MODEL_KEY_FILE` to the file path. Keep credentials out of URLs, Git, logs, build arguments and visible output. Avoid shell tracing and unfiltered dumps of `docker inspect`, `docker compose config`, profile YAML or `.env`.
 
-## 4. Разверни контейнер
+## 4. Start the container
 
-Из корня проекта после заполнения параметров:
+Run from the repository root after setting the required variables.
 
 ```bash
 docker compose config --quiet
@@ -55,14 +55,15 @@ docker compose exec -T hermes hermes profile list
 docker compose exec -T hermes hermes kanban list
 ```
 
-Если чтение ключа запрещено, настрой минимально необходимые права для UID контейнера с учётом user namespace. Не делай файл общедоступным и не переходи на root. При изменении только содержимого подключённых файлов скрипт `docker/start.py` должен выполниться заново. В согласованное окно без активных задач применяй `docker compose up -d --force-recreate --wait --wait-timeout 240`. Не перезапускай неизменившийся здоровый экземпляр без причины.
+For permission errors, grant only the access needed by the container UID, accounting for user namespace mappings. Do not make the key world-readable or switch to root. A change to bind-mounted file contents alone may require rerunning `docker/start.py`. During an authorized maintenance window with no active tickets, use `docker compose up -d --force-recreate --wait --wait-timeout 240`. Leave an unchanged healthy instance running.
 
-Не публикуй наружу порт Gateway, не подключай сокет Docker или домашний каталог пользователя. Не меняй права профилей ради прохождения тестов. Образ, точка входа, имена ролей и структура каталогов существенны для плагина.
+Keep Gateway ports private. Do not mount the Docker socket or the operator's home directory. Preserve the role names, plugin directory layout and tool restrictions. Never broaden permissions to make a test pass.
 
-## 5. Проверь готовность
+## 5. Verify the deployment
 
-- Сервис `hermes` остаётся healthy. Доступны `orchestrator`, `implementer`, `reviewer`. Команда списка карточек выполняется без ошибки.
-- Проверь конфиги, плагин и роли без вывода ключей:
+The `hermes` service should stay healthy. Expect `orchestrator`, `implementer` and `reviewer` in the profile list and a successful board listing. An empty new board is valid.
+
+Check the role files, plugin and permissions without printing credentials.
 
 ```bash
 docker compose exec -T hermes sh -ec '
@@ -77,16 +78,24 @@ docker compose exec -T hermes sh -ec '
 '
 ```
 
-- Если авторизована работа с Git, используй [пример подключения](docker/README.md#рабочие-репозитории-и-ci). Проверь точный checkout, ветку и права. Не делай пробный push в рабочий репозиторий. Не подменяй адрес origin.
-- Реальный тикет создавай только в пределах запроса пользователя с учётом расходов API. Пример в README проверяет две роли. Для проверки всех трёх без расходов на модели используй CI. Не направляй `tests/mock_kanban.py` на рабочую базу и не ставь `HERMES_FIXTURE=1` в боевом сервисе.
-- При ошибке изучи ограниченный фрагмент логов сервиса, удали чувствительные сведения из отчёта. Различай недоступность модели, ошибку разрешений и отсутствие доступа к Git. Не отмечай непроверенную часть как успешную.
+File presence alone does not establish that the hooks work. Use the role checks and end-to-end mock in CI to verify behavior.
 
-## 6. Если меняешь сам проект
+- For authorized Git work, follow the [checkout example](docker/README.md). Verify the intended repository, branch and access. Do not change origin or make a trial push to a live repository.
+- Create a live ticket only within the requested scope, accounting for paid API usage. The README example exercises two roles. CI exercises all three without live inference. Never point `tests/mock_kanban.py` at operational data or set `HERMES_FIXTURE=1` on a live service.
+- On failure, inspect a limited log excerpt and redact sensitive details. Separate provider errors, tool denials and Git access failures. Report any checks you could not run.
 
-Сохраняй имена ролей и точную строку для завершения отчёта без ревью. При изменении маршрутизации согласуй `SOUL.md`, плагин и тесты. При обновлении образа синхронизируй digest в `compose.yaml`, `.github/workflows/ci.yml`, `iac/ci/microvm.sh` и `iac/molecule/default/converge.yml`. Обнови документацию.
+## 6. Maintain the repository
 
-У каждого push свой [workflow Hermes microVM](https://github.com/stadytady/hermes-kanban-agents/actions/workflows/ci.yml). Проверяй запуск для точного SHA. Для успеха нужны зелёные syntax, converge, idempotence с `changed=0`, verify с `PASS: mock Kanban delivery` и успешное завершение задания. Сценарий запускает Docker напрямую в гостевой Ubuntu. Он не подтверждает доступ к настоящему API или работу всех настроек конкретного Compose-хоста.
+Preserve the exact role names and the standalone line for reports that skip review.
 
-## 7. Что сообщить пользователю
+```text
+Analysis only. No file changes, commits, push or review.
+```
 
-Назови режим, цель, версию или digest, состояние Gateway и профилей, подключённый рабочий каталог при наличии, фактически выполненные проверки и оставшиеся ограничения. Приложи ссылку на запуск CI или команду следующей проверки. Не повторяй секреты, историю команд и приватные данные.
+Keep `SOUL.md`, profile YAML, plugin code, documentation and tests in sync when routing changes. When updating the image, synchronize the digest in `compose.yaml`, `.github/workflows/ci.yml`, `iac/ci/microvm.sh` and `iac/molecule/default/converge.yml`. Update the documented version.
+
+Each push triggers [Hermes microVM](https://github.com/stadytady/hermes-kanban-agents/actions/workflows/ci.yml). Check the exact commit SHA. Expect successful syntax and converge steps, idempotence with `changed=0`, verify with `PASS: mock Kanban delivery`, and a successful job conclusion. CI runs Docker directly inside a temporary Ubuntu guest. It does not validate live provider credentials or all settings of a specific Compose host.
+
+## 7. Report the outcome
+
+Use the user's language. State the scope, target, version or digest, health of the Gateway and profiles, attached checkout if applicable, checks performed and remaining limitations. Include the relevant CI link or next verification command. Omit credentials, private data and command history.
