@@ -58,7 +58,10 @@ def answer(role, messages):
     qa = 'echo ready > "$TMPDIR/expected" && cmp "$TMPDIR/expected" ready.txt'
     if "review_check" not in calls:
         return "review_check", {"command": f'test "$(git rev-parse HEAD)" = {sha} && '
-                'git diff --stat main...HEAD && (' + qa + ') && echo EXACT_MATCH || echo MISMATCH'}
+                'test "$(git diff --name-only main...HEAD)" = ready.txt && '
+                'echo ready > "$TMPDIR/expected" && '
+                '{ cmp "$TMPDIR/expected" ready.txt; rc=$?; '
+                'case "$rc" in 0) echo EXACT_MATCH;; 1) echo MISMATCH;; *) exit "$rc";; esac; }'}
     evidence = next((str(m.get("content")) for m in reversed(messages) if m["role"] == "tool"), "")
     if ("MISMATCH" if failing else "EXACT_MATCH") not in evidence:
         raise RuntimeError("Independent verification did not match the scenario")
