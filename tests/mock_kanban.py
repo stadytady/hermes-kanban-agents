@@ -84,8 +84,9 @@ def answer(role, messages):
         facts = dict(branch="mock/task", base="main", commit=sha, risk="MEDIUM", criteria={"AC-01": "PASS"},
                      tests=[dict(command="grep -qx ready ready.txt", exit_code=0, result="Matched line")])
         return "kanban_request_review", dict(reviewer="reviewer", summary="Published fixture", metadata=facts)
-    # Reviewer: the QA evidence must come from this worker's own conversation,
-    # so an early or duplicate dispatch cannot skip the independent check.
+    # Reviewer: the step decision comes from this worker's own call history;
+    # card text can quote a past qa command (it literally contains the
+    # markers), so content alone must never count as executed evidence.
     sha = run("git", "rev-parse", "HEAD", cwd=repo)
     if sha == base or run("git", "rev-parse", "refs/heads/mock/task", cwd=origin) != sha:
         raise RuntimeError("The mock branch was not published")
@@ -95,9 +96,11 @@ def answer(role, messages):
           'echo ready > "$TMPDIR/expected" && '
           '{ cmp "$TMPDIR/expected" ready.txt; rc=$?; '
           'case "$rc" in 0) echo EXACT_MATCH;; 1) echo MISMATCH;; *) exit "$rc";; esac; exit "$rc"; }')
+    if "review_check" not in calls:
+        return "review_check", {"command": qa}
     evidence = last_result(messages)
     if ("MISMATCH" if failing else "EXACT_MATCH") not in evidence:
-        return "review_check", {"command": qa}
+        raise RuntimeError("Independent verification did not match the scenario")
     facts.update(independent="Compare every byte", regression="Diff limited to ready.txt",
                  tests=[dict(command=qa, exit_code=int(failing), result="extra line" if failing else "identical")],
                  findings=[])
