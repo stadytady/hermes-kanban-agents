@@ -31,7 +31,10 @@ ROLES = ("orchestrator", "implementer", "reviewer")
 TERMINAL = ("done", "blocked", "failed", "cancelled")
 NOT_TERMINAL_SQL = ",".join(f"'{status}'" for status in TERMINAL)
 SCENARIO_SECONDS = 900
-MAX_TOOL_RESULTS = 8
+# One reviewer conversation may legitimately need ~10 steps (show, a few
+# review_check runs per risk level, complete). Keep headroom without
+# disabling the anti-loop protection.
+MAX_TOOL_RESULTS = 12
 DISPATCH_SECONDS = 300
 
 

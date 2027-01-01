@@ -41,6 +41,10 @@ with tempfile.TemporaryDirectory() as t:
     assert block("terminal", {"command": "git push origin main"})
     assert block("terminal", {"command": "git merge feature"})
     assert bool(block("terminal", {"command": "git push -u origin task/topic"})) == (role != "implementer")
+    for cmd in ("git push origin HEAD:main", "git push --force origin task", "git push origin task main",
+                "git push origin :main", "git merge origin/main", "git merge --no-ff task", "gh pr merge 1"):
+        assert block("terminal", {"command": cmd}), cmd
+    assert not block("terminal", {"command": "git push -u origin refs/heads/task/topic"})
     for value in (body, analysis):
         assert bool(block("kanban_create", {"assignee":"implementer","body":value})) == (role != "orchestrator")
     for value in ("code", body+"\nAC-01: duplicate", "Risk: LOW"):
@@ -95,6 +99,16 @@ with tempfile.TemporaryDirectory() as t:
         finally:
             del os.environ["REVIEW_CHECK_MAX_OUTPUT_BYTES"]
         assert capped.get("exit_code") == 0 and capped.get("truncated") is True and len(capped["output"]) == 1024, capped
+        # A journal that exceeds the configured limit rotates to ".1"; older
+        # evidence must stay valid for verification after the rotation.
+        os.environ["REVIEW_EVIDENCE_MAX_BYTES"] = "1024"
+        try:
+            res = json.loads(check({"command": probe_cmd}))
+        finally:
+            del os.environ["REVIEW_EVIDENCE_MAX_BYTES"]
+        assert res.get("exit_code") == 0, res
+        rotated = evidence.with_name(evidence.name + ".1")
+        assert rotated.exists() and evidence.read_text().count("\n") == 1, evidence.read_text()
         good_tests = [dict(command=build_cmd, result="compiled and ran", exit_code=0),
                       dict(command=probe_cmd, result="checkout unchanged", exit_code=0)]
         fail_tests = [dict(command=fail_cmd, result="probe.c differs from /dev/null", exit_code=1)]
