@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Run only on a disposable Linux CI runner.
 set -euo pipefail
+script_dir="$(cd "$(dirname "$0")" && pwd)"
+source "$script_dir/images.env"
 cd "$(dirname "$0")/.."
 umask 077
 VM_DIR=$(mktemp -d "${RUNNER_TEMP:-/tmp}/hermes-vm.XXXXXXXX")
@@ -26,7 +28,6 @@ cleanup() {
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM
-source "$(dirname "$0")/images.env"
 # Images are fetched into a shared cache directory when CI provides one;
 # the pristine root.img is copied out, so qemu-img resize never mutates it.
 if [[ -n "${CI_IMAGE_CACHE:-}" ]]; then
