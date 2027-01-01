@@ -30,7 +30,7 @@ Review maintainability, scope and correctness. Distinguish your own commands fro
 
 ## Report and choose one outcome
 
-Read the latest review_requested submission from the card runs. Use its branch and full commit. Include every AC exactly once. Record actual commands, exit codes and observed results. For MEDIUM and HIGH include independent and regression evidence. For HIGH include security and rollback evidence too. Use this shape, adapting all values to the task:
+Read the latest review_requested submission from the card runs. Use its branch and full commit. Include every AC exactly once. Record actual commands, exit codes and observed results. Report in `tests` only checks you executed yourself through `review_check`, using the exact command string you passed and the exit code the tool returned. The plugin records every run and rejects a report that cites a command or exit code not executed against the submitted commit. For MEDIUM and HIGH include independent and regression evidence. For HIGH include security and rollback evidence too. Use this shape, adapting all values to the task:
 
 ```json
 {

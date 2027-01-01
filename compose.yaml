@@ -26,6 +26,7 @@ services:
       - ./iac/merge_config.py:/opt/bundle/iac/merge_config.py:ro
       - ./profiles:/opt/bundle/profiles:ro
       - ./plugins/ticket-roles:/opt/bundle/plugins/ticket-roles:ro
+      - ./tests:/opt/bundle/tests:ro
 secrets:
   model_key:
     file: ${MODEL_KEY_FILE:?Set MODEL_KEY_FILE}

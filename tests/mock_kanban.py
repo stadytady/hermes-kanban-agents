@@ -55,13 +55,14 @@ def answer(role, messages):
         facts["tests"] = [dict(command="grep -qx ready ready.txt",exit_code=0,result="Matched line")]
         return "kanban_request_review", dict(reviewer="reviewer",summary="Published fixture",metadata=facts)
     # The author's grep misses extra lines. Compare the entire file independently.
-    qa = 'echo ready > "$TMPDIR/expected" && cmp "$TMPDIR/expected" ready.txt'
+    # The same command string is passed to review_check and reported as evidence.
+    qa = (f'test "$(git rev-parse HEAD)" = {sha} && '
+          'test "$(git diff --name-only main...HEAD)" = ready.txt && '
+          'echo ready > "$TMPDIR/expected" && '
+          '{ cmp "$TMPDIR/expected" ready.txt; rc=$?; '
+          'case "$rc" in 0) echo EXACT_MATCH;; 1) echo MISMATCH;; *) exit "$rc";; esac; exit "$rc"; }')
     if "review_check" not in calls:
-        return "review_check", {"command": f'test "$(git rev-parse HEAD)" = {sha} && '
-                'test "$(git diff --name-only main...HEAD)" = ready.txt && '
-                'echo ready > "$TMPDIR/expected" && '
-                '{ cmp "$TMPDIR/expected" ready.txt; rc=$?; '
-                'case "$rc" in 0) echo EXACT_MATCH;; 1) echo MISMATCH;; *) exit "$rc";; esac; }'}
+        return "review_check", {"command": qa}
     evidence = next((str(m.get("content")) for m in reversed(messages) if m["role"] == "tool"), "")
     if ("MISMATCH" if failing else "EXACT_MATCH") not in evidence:
         raise RuntimeError("Independent verification did not match the scenario")

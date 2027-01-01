@@ -1,4 +1,4 @@
-import json, os, re, subprocess, tempfile
+import hashlib, json, os, re, subprocess, tempfile, time
 from pathlib import Path
 
 ROLE = Path(__file__).resolve().parents[2].name
@@ -14,6 +14,65 @@ ANALYSIS = "Analysis only. No file changes, commits, push or review."
 RISKS = ("LOW", "MEDIUM", "HIGH")
 MAX_FAILURES = 3
 SHA = re.compile(r"(?:[a-f0-9]{40}|[a-f0-9]{64})")
+EVIDENCE_FILE = "ticket-roles-evidence.jsonl"
+DEFAULT_TIMEOUT = 120
+DEFAULT_MAX_OUTPUT = 32000
+
+
+def env_limit(name, default, minimum, maximum):
+    raw = os.environ.get(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        return default
+    return max(minimum, min(maximum, value))
+
+
+def evidence_path():
+    return Path(os.environ["HERMES_KANBAN_DB"]).with_name(EVIDENCE_FILE)
+
+
+def record_evidence(task_id, command, exit_code, truncated, output, head):
+    record = dict(task_id=task_id, ts=time.time(), command=command, exit_code=exit_code,
+                  truncated=truncated, head=head,
+                  output_sha256=hashlib.sha256(output.encode(errors="replace")).hexdigest())
+    line = (json.dumps(record, ensure_ascii=False) + "\n").encode()
+    fd = os.open(evidence_path(), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    try:
+        os.write(fd, line)
+    finally:
+        os.close(fd)
+
+
+def load_evidence(task_id):
+    path = evidence_path()
+    if not path.exists():
+        return []
+    runs = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(record, dict) and record.get("task_id") == task_id:
+            runs.append(record)
+    return runs
+
+
+def verify_evidence(task_id, report, submitted):
+    runs = load_evidence(task_id)
+    require(runs, "No recorded review_check runs for this card")
+    unused = list(range(len(runs)))
+    for test in report["tests"]:
+        candidates = [i for i in unused if runs[i].get("command") == test["command"]
+                      and runs[i].get("exit_code") == test["exit_code"]]
+        require(candidates,
+                "Reported test evidence was not executed through review_check: " + test["command"][:120])
+        match = next((i for i in candidates if runs[i].get("head") == submitted["commit"]), None)
+        require(match is not None, "Recorded review_check ran against a different commit")
+        unused.remove(match)
 
 
 def require(ok, message):
@@ -126,8 +185,9 @@ def transition(role, tool, args):
         text_field(args, "summary")
         report = args.get("metadata")
         review_report(report, submitted, risk, codes, "APPROVE")
+        verify_evidence(tid, report, submitted)
         # Use the same restricted execution path as the reviewer's checks.
-        probe = json.loads(run_check({"command": "git rev-parse --verify HEAD && git diff --quiet HEAD --"}))
+        probe = json.loads(run_check({"command": "git rev-parse --verify HEAD && git diff --quiet HEAD --"}, record=False))
         require(probe.get("exit_code") == 0 and probe["output"].strip() == submitted["commit"],
                 "Checkout changed or unavailable. Verify the submitted SHA and tracked files.")
     else:
@@ -138,7 +198,9 @@ def transition(role, tool, args):
         else:
             require(failures >= MAX_FAILURES - 1, "Escalate after two prior returns")
             verdict = "ESCALATE"
-        review_report(json.loads(text_field(args, "reason")), submitted, risk, codes, verdict)
+        negative_report = json.loads(text_field(args, "reason"))
+        review_report(negative_report, submitted, risk, codes, verdict)
+        verify_evidence(tid, negative_report, submitted)
 
 
 def guard(tool_name="", args=None, **kw):
@@ -165,7 +227,7 @@ def guard(tool_name="", args=None, **kw):
         return {"action": "block", "message": "Could not verify task state. Read the card or report a blocker."}
 
 
-def run_check(args, **kw):
+def run_check(args, record=True, **kw):
     try:
         if ROLE != "reviewer" or not os.environ.get("HERMES_KANBAN_TASK"):
             raise ValueError("Requires an assigned review")
@@ -182,6 +244,9 @@ def run_check(args, **kw):
             paths.add(gitdir.parent.parent)
         if repo == home/"kanban-sandbox" and (home/"kanban-sandbox-origin.git").is_dir():
             paths.add(home/"kanban-sandbox-origin.git")
+        timeout = env_limit("REVIEW_CHECK_TIMEOUT_SECONDS", DEFAULT_TIMEOUT, 5, 300)
+        max_output = env_limit("REVIEW_CHECK_MAX_OUTPUT_BYTES", DEFAULT_MAX_OUTPUT, 1024, 262144)
+        cpu_limit = max(1, timeout - 10)
         with tempfile.TemporaryDirectory() as tmp:
             env = dict(PATH="/usr/bin:/bin",HOME=tmp,TMPDIR=tmp,LC_ALL="C.UTF-8",GIT_OPTIONAL_LOCKS="0",PYTHONDONTWRITEBYTECODE="1")
             cmd = ["/usr/bin/setpriv","--no-new-privs","--landlock-access","fs"]
@@ -192,18 +257,26 @@ def run_check(args, **kw):
                         "--landlock-rule",f"path-beneath:{ro},write-file,remove-dir,remove-file,make-dir,make-reg,make-sym,refer,truncate:{tmp}",
                         "/usr/bin/python3","-I",str(Path(__file__).with_name("check.py"))])
             # Load the helper before entering the restricted filesystem.
-            cmd[-1:] = ["-c",Path(__file__).with_name("check.py").read_text(),args["command"]]
+            cmd[-1:] = ["-c",Path(__file__).with_name("check.py").read_text(),args["command"],str(cpu_limit)]
             with tempfile.TemporaryFile() as output:
                 proc = subprocess.Popen(cmd,cwd=repo,env=env,stdin=subprocess.DEVNULL,stdout=output,stderr=subprocess.STDOUT,start_new_session=True)
                 try:
-                    status = proc.wait(timeout=120)
+                    status = proc.wait(timeout=timeout)
                 finally:
                     if proc.poll() is None:
                         os.killpg(proc.pid,9)
                         proc.wait()
                 output.seek(0)
-                data = output.read(32001)
-                return json.dumps(dict(exit_code=status,output=data[:32000].decode(errors="replace"),truncated=len(data)>32000))
+                data = output.read(max_output+1)
+                text = data[:max_output].decode(errors="replace")
+                truncated = len(data) > max_output
+                if record:
+                    try:
+                        head = subprocess.check_output(["git","rev-parse","--verify","HEAD"],cwd=repo,text=True,stderr=subprocess.DEVNULL).strip()
+                    except Exception:
+                        head = None
+                    record_evidence(os.environ["HERMES_KANBAN_TASK"],args["command"],status,truncated,text,head)
+                return json.dumps(dict(exit_code=status,output=text,truncated=truncated))
     except Exception as exc:
         return json.dumps({"error":str(exc)})
 
@@ -211,6 +284,6 @@ def register(ctx):
     ctx.register_hook("pre_tool_call",guard)
     if ROLE == "reviewer":
         ctx.register_tool(name="review_check",toolset="ticket_checks",schema={
-            "name":"review_check","description":"Inspect Git, read source and run offline tests. Repository is read-only. Write builds to $TMPDIR. 120s per call.",
+            "name":"review_check","description":"Inspect Git, read source and run offline tests. Repository is read-only. Write builds to $TMPDIR. One command per call; the deployment sets the time limit (120s by default).",
             "parameters":{"type":"object","properties":{"command":{"type":"string"}},"required":["command"]}
         },handler=run_check)

@@ -25,7 +25,7 @@ Use `kanban_create` with `assignee="implementer"` and `parents=[current_task_id]
 Write a self-contained body. Assume the worker cannot see your conversation.
 
 - Goal and context, including relevant decisions from comments.
-- Absolute repository path, base branch (default main), target behavior, known files, constraints and exclusions. Do not invent file names.
+- Absolute repository path, base branch (default main), target behavior, constraints and exclusions. Name files only when the ticket, its comments or parent results already identify them; never invent file names or paths. You cannot inspect the repository. When the location is unknown, write `Localization: implementer` and describe the expected behavior through acceptance criteria.
 - One standalone line `Risk: LOW`, `Risk: MEDIUM` or `Risk: HIGH`. LOW covers docs and small non-behavioral edits. MEDIUM covers most behavior, API and bug changes. HIGH covers sensitive data, permissions, payments, migrations and destructive operations. Use the higher tier when in doubt. Explain the risk and affected regressions.
 - One line per criterion, e.g. `AC-01: an empty result returns HTTP 200`. Use stable, unique IDs and observable outcomes. Include a negative or boundary case for behavior changes. Define required tests, regression targets and expected results. Include exact commands only when known. HIGH also needs security checks and a rollback plan.
 - You define expected outcomes. The implementer owns durable tests. The reviewer independently designs additional cases. Do not prescribe the entire QA strategy or assume author tests are exhaustive.

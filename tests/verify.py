@@ -2,6 +2,7 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+import stat
 import subprocess
 import tempfile
 
@@ -60,17 +61,59 @@ with tempfile.TemporaryDirectory() as t:
     report = submitted | dict(verdict="APPROVE",independent="extra build",regression="checked output",findings=[])
     def approve(**changes):
         return block("kanban_complete",dict(summary="Reviewed",metadata=report | changes))
-    assert bool(approve()) == (role != "reviewer")
+    # Before any review_check run there is no evidence to cite, even for a valid report.
+    assert approve()
     for bad in (dict(independent=""),dict(regression=""),dict(findings=[finding]),dict(commit="b"*40),
                 dict(criteria={"AC-01":"UNVERIFIED"}),dict(branch="other"),dict(risk="HIGH")):
         assert approve(**bad)
-    def reject(verdict="REQUEST_CHANGES", severity="MAJOR"):
-        return dict(reason=json.dumps(report | dict(verdict=verdict,criteria={"AC-01":"FAIL"},
-                                                     findings=[finding | dict(severity=severity)])))
-    assert bool(block("kanban_request_changes", reject())) == (role != "reviewer")
-    assert block("kanban_request_changes", reject(severity="NITPICK"))
     if role == "reviewer":
+        check = registry.get_entry("review_check").handler
+        (Path(t)/"outside").write_text("fixture")
+        build_cmd = 'git status --short && cc probe.c -o "$TMPDIR/probe" && "$TMPDIR/probe"'
+        probe_cmd = 'test -r probe.c && ! ( : >> probe.c ) && ! ( : >> .git/HEAD ) && ! cat ../outside'
+        network_cmd = "python3 -I -S -c 'import socket; socket.socket()'"
+        fail_cmd = 'cmp probe.c /dev/null'
+        evidence = Path(db).with_name("ticket-roles-evidence.jsonl")
+        assert not evidence.exists()
+        no_evidence = report | dict(verdict="REQUEST_CHANGES", criteria={"AC-01":"FAIL"}, findings=[finding])
+        assert block("kanban_request_changes", dict(reason=json.dumps(no_evidence)))
+        for cmd in (build_cmd, probe_cmd):
+            res = json.loads(check({"command":cmd}))
+            assert res.get("exit_code") == 0, res
+        res = json.loads(check({"command":network_cmd}))
+        assert res.get("exit_code") and "PermissionError" in res["output"], res
+        failed = json.loads(check({"command":fail_cmd}))
+        assert failed.get("exit_code") == 1, failed
+        records = [json.loads(line) for line in evidence.read_text().splitlines()]
+        assert [(r["command"], r["exit_code"], r["head"], r["truncated"]) for r in records] == [
+            (build_cmd, 0, sha, False), (probe_cmd, 0, sha, False),
+            (network_cmd, res["exit_code"], sha, False), (fail_cmd, 1, sha, False)], records
+        assert stat.S_IMODE(evidence.stat().st_mode) == 0o600
+        os.environ["REVIEW_CHECK_MAX_OUTPUT_BYTES"] = "1024"
+        try:
+            capped = json.loads(check({"command":"python3 -I -S -c 'print(\"x\"*4000)'"}))
+        finally:
+            del os.environ["REVIEW_CHECK_MAX_OUTPUT_BYTES"]
+        assert capped.get("exit_code") == 0 and capped.get("truncated") is True and len(capped["output"]) == 1024, capped
+        good_tests = [dict(command=build_cmd, result="compiled and ran", exit_code=0),
+                      dict(command=probe_cmd, result="checkout unchanged", exit_code=0)]
+        fail_tests = [dict(command=fail_cmd, result="probe.c differs from /dev/null", exit_code=1)]
+        report = report | dict(tests=good_tests)
+        def reject(verdict="REQUEST_CHANGES", severity="MAJOR", tests=None):
+            body = report | dict(verdict=verdict, criteria={"AC-01":"FAIL"},
+                                 findings=[finding | dict(severity=severity)],
+                                 tests=fail_tests if tests is None else tests)
+            return dict(reason=json.dumps(body))
+        assert not approve()
+        assert approve(tests=[dict(command="echo invented", result="ok", exit_code=0)])
+        assert approve(tests=[dict(command=build_cmd, result="forged code", exit_code=1)])
+        assert approve(tests=[good_tests[0], good_tests[0]])
+        assert approve(tests=[dict(command=probe_cmd, result="wrong code", exit_code=1)])
         assert not approve(risk="HIGH",security="checked",rollback="revert")
+        assert not block("kanban_request_changes", reject())
+        assert block("kanban_request_changes", reject(tests=[dict(command="echo never-run", result="x", exit_code=1)]))
+        assert block("kanban_request_changes", reject(tests=[dict(command=build_cmd, result="forged", exit_code=1)]))
+        assert block("kanban_request_changes", reject(severity="NITPICK"))
         assert not block("kanban_block", {"reason":"Missing dependency"})
         assert block("kanban_block", reject("ESCALATE"))
         for i in (1,2):
@@ -82,18 +125,17 @@ with tempfile.TemporaryDirectory() as t:
         (repo / "probe.c").write_text("changed")
         assert approve()
         (repo / "probe.c").write_text("int main(void){return 0;}")
-        check = registry.get_entry("review_check").handler
-        (Path(t)/"outside").write_text("fixture")
-        for cmd in ['git status --short && cc probe.c -o "$TMPDIR/probe" && "$TMPDIR/probe"',
-                    'test -r probe.c && ! ( : >> probe.c ) && ! ( : >> .git/HEAD ) && ! cat ../outside']:
-            res = json.loads(check({"command":cmd}))
-            assert res.get("exit_code") == 0, res
-        res = json.loads(check({"command":"python3 -I -S -c 'import socket; socket.socket()'"}))
-        assert res.get("exit_code") and "PermissionError" in res["output"], res
+        # Evidence is bound to the commit it was gathered on: a newer submission cannot reuse it.
         c.execute("INSERT INTO task_runs VALUES(2,'probe',?)", (json.dumps(submitted | dict(commit="a"*40)),))
         c.execute("INSERT INTO task_events(task_id,kind,run_id) VALUES('probe','review_requested',2)")
         c.commit()
         assert approve() and approve(commit="a"*40)
+    else:
+        def reject(verdict="REQUEST_CHANGES", severity="MAJOR"):
+            return dict(reason=json.dumps(report | dict(verdict=verdict,criteria={"AC-01":"FAIL"},
+                                                         findings=[finding | dict(severity=severity)])))
+        assert block("kanban_request_changes", reject())
+        assert block("kanban_request_changes", reject(severity="NITPICK"))
     c.execute("UPDATE tasks SET assignee='foreign'")
     c.commit()
     assert approve()

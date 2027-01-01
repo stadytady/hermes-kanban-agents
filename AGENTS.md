@@ -96,13 +96,15 @@ Keep `SOUL.md`, profile YAML, plugin code, documentation and tests in sync when 
 
 Each push triggers [Hermes microVM](https://github.com/stadytady/hermes-kanban-agents/actions/workflows/ci.yml). Check the exact commit SHA. Expect successful syntax and converge steps, idempotence with `changed=0`, verify with `PASS: mock Kanban delivery`, and a successful job conclusion. CI runs Docker directly inside a temporary Ubuntu guest. It does not validate live provider credentials or all settings of a specific Compose host.
 
-### QA contract for ticket-roles 1.1.0
+### QA contract for ticket-roles 1.2.0
 
 - Keep three profiles. The orchestrator owns observable acceptance criteria and risk, the implementer owns durable automated tests, and the reviewer owns independent QA and the acceptance decision.
 - For code work use the [ticket](templates/ticket.md), [implementation](templates/implementation.md) and [review](templates/review.md) examples. Preserve the exact risk and AC syntax. Do not copy example SHAs or invented test results. Existing code tickets without the required fields need their specification updated before handoff.
 - Require extra edge and regression evidence at MEDIUM risk. At HIGH risk add security and recovery evidence. Keep independent tests under the reviewer's temporary directory. Never enable the general terminal for that role.
 - A third unsuccessful review requires human escalation on the same card. The guard refuses a third return. The reviewer must explicitly call `kanban_block` with the ESCALATE report. A denied tool call leaves the board unchanged.
 - Verify all three CI scenarios (`approve`, `rework`, `escalate`). A blocked child in the escalation fixture is the expected outcome. Keep checking that the published commit and the checked-out commit agree. A structured report alone does not establish that the agent ran all relevant checks.
+- Reviewer `tests[]` entries must match the evidence journal written by actual `review_check` executions: exact command, actual exit code and the submitted commit. Never edit or disable the journal to make a report pass. The journal is stored next to `HERMES_KANBAN_DB` as `ticket-roles-evidence.jsonl`.
+- `review_check` limits default to 120 seconds and 32 000 output bytes. Deployments may raise them with `REVIEW_CHECK_TIMEOUT_SECONDS` (5–300) and `REVIEW_CHECK_MAX_OUTPUT_BYTES` (1024–262144). Do not loosen Landlock or seccomp for slow projects.
 
 ## 7. Report the outcome
 

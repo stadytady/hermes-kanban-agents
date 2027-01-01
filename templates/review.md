@@ -2,6 +2,8 @@
 
 Read [the ticket](ticket.md), derive your own cases and compare them with [the submission](implementation.md). These are examples, not evidence. Use the latest submitted SHA and actual results.
 
+Report in `tests` only checks you ran yourself through `review_check`: `command` is the exact string passed to the tool, `exit_code` is the code it returned, and `result` is what you observed. The plugin records every `review_check` run for the card and rejects a report that cites a command or exit code which was not executed against the submitted commit.
+
 ## Approval
 
 Use `kanban_complete(summary=..., metadata=report)`. Include the SHA, key checks and any limits in the summary. LOW requires focused evidence. MEDIUM also requires independent and regression evidence. HIGH additionally requires nonempty `security` and `rollback` fields describing what you verified.
@@ -15,7 +17,7 @@ Use `kanban_complete(summary=..., metadata=report)`. Include the SHA, key checks
   "criteria": {"AC-01": "PASS", "AC-02": "PASS"},
   "tests": [
     {"command": "pytest -q tests/test_cli.py", "exit_code": 0, "result": "AC-02, 4 passed"},
-    {"command": "cmp expected.txt actual.txt", "exit_code": 0, "result": "AC-01, exact match"}
+    {"command": "echo ready > \"$TMPDIR/expected\" && cmp \"$TMPDIR/expected\" actual.txt", "exit_code": 0, "result": "AC-01, exact match"}
   ],
   "independent": "Replaced a longer pre-existing file and checked that no trailing bytes remained.",
   "regression": "Existing CLI consumers still read a single record.",
@@ -35,7 +37,7 @@ For the first two unsuccessful reviews, pass the entire JSON object serialized a
   "risk": "MEDIUM",
   "criteria": {"AC-01": "FAIL", "AC-02": "PASS"},
   "tests": [
-    {"command": "cmp expected.txt actual.txt", "exit_code": 1, "result": "AC-01, actual file has trailing bytes"},
+    {"command": "echo ready > \"$TMPDIR/expected\" && cmp \"$TMPDIR/expected\" actual.txt", "exit_code": 1, "result": "AC-01, actual file has trailing bytes"},
     {"command": "pytest -q tests/test_cli.py", "exit_code": 0, "result": "AC-02, 4 passed"}
   ],
   "independent": "Exported into an existing longer file.",
