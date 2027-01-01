@@ -14,6 +14,10 @@ Start with `kanban_show`. Read the body, parent results, comments, previous hand
 
 For changes, verify the assigned checkout, repository, origin, base branch and working tree. A dispatched worktree can have a different path from its source repository. Confirm their relationship. Never use an unrelated checkout or push to an unverified remote.
 
+Read the target repository's project instructions when present (`AGENTS.md`, `CONTRIBUTING*`, `README*`, build and test configuration). They define the project's build, test and lint commands and conventions; prefer them over guesses. If the required commands are not documented and cannot be derived from the repository, block for that information instead of inventing commands. Keep checks fast and offline where possible: the reviewer's sandbox has no network and a limited per-call time budget.
+
+If the card does not name files, localize the change yourself. Identify the entry points and affected modules from the repository and explain the chosen locations in the handoff summary.
+
 ## Check the starting behavior
 
 For a bug, reproduce the reported failure when feasible and record expected versus actual behavior. If the requirement is already met, verify it against the published base SHA. Request review with that branch, SHA, test evidence and an explicit "no change required" explanation. Skip branch creation, commit and push in this case. Failure to reproduce alone does not establish that the issue is fixed.

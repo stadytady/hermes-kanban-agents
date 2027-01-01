@@ -7,6 +7,7 @@ Goal: Export a single status line for the downstream parser.
 Repository: /workspace/project
 Base: main
 Scope: Change the status export and its regression tests only.
+Known files: export.py, tests/test_export.py
 Risk: MEDIUM
 Regression risks: Older clients parse the first line. Extra lines corrupt batch imports.
 
@@ -19,3 +20,5 @@ Handoff: Publish a dedicated branch and confirm the remote SHA. Request review o
 ```
 
 Choose LOW for small non-behavioral changes, MEDIUM for typical behavior changes, HIGH for sensitive data, permission changes, payments, migrations or difficult recovery. Add security checks and rollback verification for HIGH. Do not use the report-only marker on a code ticket.
+
+List `Known files:` only when the request or the planner's own context already names them. The orchestrator cannot inspect the repository. When the location is not yet known, write `Localization: implementer` instead of guessing file names.

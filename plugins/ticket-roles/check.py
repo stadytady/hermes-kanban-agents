@@ -1,7 +1,7 @@
 import ctypes as c, os, sys, resource
 
 resource.setrlimit(resource.RLIMIT_FSIZE,(64*1024*1024,)*2)
-resource.setrlimit(resource.RLIMIT_CPU,(110,)*2)
+resource.setrlimit(resource.RLIMIT_CPU,(int(sys.argv[2]),)*2)
 lib = c.CDLL("libseccomp.so.2")
 lib.seccomp_init.restype = c.c_void_p
 ctx = c.c_void_p(lib.seccomp_init(0x7fff0000))

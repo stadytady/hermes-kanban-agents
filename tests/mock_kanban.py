@@ -1,5 +1,16 @@
-"""Run real Hermes Kanban workers against a scripted loopback model."""
+"""Run real Hermes Kanban workers against a scripted loopback model.
+
+The board is driven to a terminal state instead of a fixed dispatch script:
+the loop dispatches until every task is terminal, tolerant of slow, early,
+duplicate or asynchronous workers. Scripted answers are derived from the
+board (review rounds are counted from task_events) and from each worker's
+own conversation: a request without tool results is a fresh worker, so its
+per-role script state is reset on the first call. The SQLite and Git
+assertions at the end stay exact: they are the contract, the dispatch
+order is not.
+"""
 import json
+import re
 import signal
 import sys
 import os
@@ -17,15 +28,33 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = Path(os.environ.get("MOCK_HERMES_FIXTURE", ROOT / "iac/.test-home/.hermes"))
 ROLES = ("orchestrator", "implementer", "reviewer")
+TERMINAL = ("done", "blocked", "failed", "cancelled")
+NOT_TERMINAL_SQL = ",".join(f"'{status}'" for status in TERMINAL)
+SCENARIO_SECONDS = 900
+MAX_TOOL_RESULTS = 8
+DISPATCH_SECONDS = 300
 
 
-def run(*args, cwd=None):
-    return subprocess.check_output(args, cwd=cwd or home, env=env, text=True, timeout=120).strip()
+def run(*args, cwd=None, timeout=120):
+    return subprocess.check_output(args, cwd=cwd or home, env=env, text=True, timeout=timeout).strip()
 
 
 def rows(sql):
     with sqlite3.connect(db.as_uri() + "?mode=ro", uri=True) as conn:
         return conn.execute(sql).fetchall()
+
+
+def review_round():
+    """Current review round, derived from the board instead of a script position."""
+    [(count,)] = rows("SELECT count(*) FROM task_events WHERE kind='review_requested'")
+    return count
+
+
+def last_result(messages):
+    for message in reversed(messages):
+        if message.get("role") == "tool":
+            return str(message.get("content") or "")
+    return ""
 
 
 def answer(role, messages):
@@ -40,42 +69,49 @@ def answer(role, messages):
                 body=f"Create ready.txt in {repo} from main. Push mock/task.\n"
                      "Risk: MEDIUM\nAC-01: file contains exactly one line ready with a newline.")
         return "kanban_complete", {"summary": "Planning complete, check ready.txt"}
-    failing = scenario == "escalate" or (scenario == "rework" and attempt == 1)
-    if role == "implementer" and "terminal" not in calls:
-        switch = "git switch -c mock/task && " if attempt == 1 else ""
-        extra = f"echo extra-{attempt} >> ready.txt && " if failing else ""
-        return "terminal", {"command": switch + "echo ready > ready.txt && " + extra +
-                "grep -qx ready ready.txt && git add ready.txt && git commit -m fixture && "
-                "git push -u origin mock/task && git rev-parse HEAD"}
+    round_ = review_round() + (1 if role == "implementer" else 0)
+    failing = scenario == "escalate" or (scenario == "rework" and round_ == 1)
+    if role == "implementer":
+        if "terminal" not in calls:
+            switch = "git switch -c mock/task && " if round_ == 1 else ""
+            extra = f"echo extra-{round_} >> ready.txt && " if failing else ""
+            return "terminal", {"command": switch + "echo ready > ready.txt && " + extra +
+                    "grep -qx ready ready.txt && git add ready.txt && git commit -m fixture && "
+                    "git push -u origin mock/task && git rev-parse HEAD"}
+        sha = run("git", "rev-parse", "HEAD", cwd=repo)
+        if sha == base or run("git", "rev-parse", "refs/heads/mock/task", cwd=origin) != sha:
+            raise RuntimeError("The mock branch was not published")
+        facts = dict(branch="mock/task", base="main", commit=sha, risk="MEDIUM", criteria={"AC-01": "PASS"},
+                     tests=[dict(command="grep -qx ready ready.txt", exit_code=0, result="Matched line")])
+        return "kanban_request_review", dict(reviewer="reviewer", summary="Published fixture", metadata=facts)
+    # Reviewer: the step decision comes from this worker's own call history;
+    # card text can quote a past qa command (it literally contains the
+    # markers), so content alone must never count as executed evidence.
     sha = run("git", "rev-parse", "HEAD", cwd=repo)
     if sha == base or run("git", "rev-parse", "refs/heads/mock/task", cwd=origin) != sha:
         raise RuntimeError("The mock branch was not published")
-    facts = dict(branch="mock/task", base="main", commit=sha, risk="MEDIUM", criteria={"AC-01":"PASS"})
-    if role == "implementer":
-        facts["tests"] = [dict(command="grep -qx ready ready.txt",exit_code=0,result="Matched line")]
-        return "kanban_request_review", dict(reviewer="reviewer",summary="Published fixture",metadata=facts)
-    # The author's grep misses extra lines. Compare the entire file independently.
-    qa = 'echo ready > "$TMPDIR/expected" && cmp "$TMPDIR/expected" ready.txt'
+    facts = dict(branch="mock/task", base="main", commit=sha, risk="MEDIUM", criteria={"AC-01": "PASS"})
+    qa = (f'test "$(git rev-parse HEAD)" = {sha} && '
+          'test "$(git diff --name-only main...HEAD)" = ready.txt && '
+          'echo ready > "$TMPDIR/expected" && '
+          '{ cmp "$TMPDIR/expected" ready.txt; rc=$?; '
+          'case "$rc" in 0) echo EXACT_MATCH;; 1) echo MISMATCH;; *) exit "$rc";; esac; exit "$rc"; }')
     if "review_check" not in calls:
-        return "review_check", {"command": f'test "$(git rev-parse HEAD)" = {sha} && '
-                'test "$(git diff --name-only main...HEAD)" = ready.txt && '
-                'echo ready > "$TMPDIR/expected" && '
-                '{ cmp "$TMPDIR/expected" ready.txt; rc=$?; '
-                'case "$rc" in 0) echo EXACT_MATCH;; 1) echo MISMATCH;; *) exit "$rc";; esac; }'}
-    evidence = next((str(m.get("content")) for m in reversed(messages) if m["role"] == "tool"), "")
+        return "review_check", {"command": qa}
+    evidence = last_result(messages)
     if ("MISMATCH" if failing else "EXACT_MATCH") not in evidence:
         raise RuntimeError("Independent verification did not match the scenario")
     facts.update(independent="Compare every byte", regression="Diff limited to ready.txt",
-                 tests=[dict(command=qa,exit_code=int(failing),result="extra line" if failing else "identical")],
+                 tests=[dict(command=qa, exit_code=int(failing), result="extra line" if failing else "identical")],
                  findings=[])
     if not failing:
-        return "kanban_complete", dict(summary="Approved exact content",metadata=facts | dict(verdict="APPROVE"))
+        return "kanban_complete", dict(summary="Approved exact content", metadata=facts | dict(verdict="APPROVE"))
     facts["criteria"]["AC-01"] = "FAIL"
-    facts["findings"].append(dict(severity="MAJOR",location="ready.txt:2",impact="unexpected second line",
-                                  fix="remove extra line",verify=qa))
-    final = attempt == 3
+    facts["findings"].append(dict(severity="MAJOR", location="ready.txt:2", impact="unexpected second line",
+                                  fix="remove extra line", verify=qa))
+    final = round_ >= 3
     facts["verdict"] = "ESCALATE" if final else "REQUEST_CHANGES"
-    return ("kanban_block" if final else "kanban_request_changes"), {"reason":json.dumps(facts)}
+    return ("kanban_block" if final else "kanban_request_changes"), {"reason": json.dumps(facts)}
 
 
 class Mock(BaseHTTPRequestHandler):
@@ -92,6 +128,11 @@ class Mock(BaseHTTPRequestHandler):
             print("POST", self.path, role, flush=True)
             if role not in ROLES or not self.path.endswith("/chat/completions"):
                 raise ValueError("Unexpected endpoint or model")
+            # A conversation without tool results is a fresh worker. Reset the
+            # per-role script so a reused or duplicate dispatch cannot inherit
+            # the previous worker's state, whatever the dispatch timing was.
+            if not any(m.get("role") == "tool" for m in data.get("messages") or []):
+                traces[role].clear()
             message = {"role": "assistant", "content": "Done"}
             reason = "stop"
             if data.get("tools") and traces[role][-1:] not in (["kanban_complete"], ["kanban_request_review"], ["kanban_request_changes"], ["kanban_block"]):
@@ -100,7 +141,8 @@ class Mock(BaseHTTPRequestHandler):
                     raise RuntimeError(f"Missing tool {name}")
                 traces[role].append(name)
                 print(role, name, flush=True)
-                if len(traces[role]) > 6:
+                results = sum(1 for m in data.get("messages") or [] if m.get("role") == "tool")
+                if results > MAX_TOOL_RESULTS:
                     raise RuntimeError("Unexpected tool loop")
                 call = dict(id=f"call_{role}_{len(traces[role])}", type="function",
                             function=dict(name=name, arguments=json.dumps(args)))
@@ -129,7 +171,7 @@ class Mock(BaseHTTPRequestHandler):
 
 
 def exercise(server):
-    global parent, base, attempt
+    global parent, base
     state.mkdir(mode=0o700)
     for name in ("cache", "installs"):
         if (FIXTURE / name).is_dir():
@@ -156,35 +198,30 @@ def exercise(server):
     run("hermes", "kanban", "create", "Mock planning", "--workspace", "dir:" + str(repo),
         "--assignee", "orchestrator", "--body", "Plan a ready.txt file in " + str(repo))
     [(parent,)] = rows("SELECT id FROM tasks")
-    rounds = {"approve":1, "rework":2, "escalate":3}[scenario]
-    sequence = ["orchestrator"] + ["implementer","reviewer"] * rounds
-    for index, role in enumerate(sequence):
-        attempt = (index+1)//2
-        traces[role].clear()
-        print(scenario, role, attempt, flush=True)
-        print(run("hermes", "kanban", "dispatch", "--max", "1"), flush=True)
-        expected = ("reviewer","blocked" if scenario == "escalate" else "done")
-        if role == "orchestrator":
-            expected = ("orchestrator","done")
-        elif role == "implementer":
-            expected = ("reviewer","review")
-        elif attempt < rounds:
-            expected = ("implementer","ready")
-        for _ in range(150):
-            tasks = dict(rows("SELECT assignee,status FROM tasks"))
-            if errors or rows("SELECT 1 FROM task_events WHERE kind='worker_lost'"):
-                raise RuntimeError((tasks, errors))
-            if len(rows("SELECT 1 FROM task_events WHERE kind='worker_result'")) >= index + 1:
-                if tasks.get(expected[0]) != expected[1]:
-                    raise RuntimeError((tasks, expected, traces))
-                break
-            time.sleep(1)
-        else:
-            raise TimeoutError((tasks, traces))
+    # Drive the board to a terminal state. Dispatching is asynchronous in
+    # Hermes, so the loop only checks progress and never assumes ordering;
+    # exact assertions happen once, at the end.
+    deadline = time.monotonic() + SCENARIO_SECONDS
+    while True:
+        statuses = dict(rows("SELECT assignee,status FROM tasks"))
+        if errors or rows("SELECT 1 FROM task_events WHERE kind='worker_lost'"):
+            raise RuntimeError((statuses, errors))
+        if statuses and not rows(f"SELECT 1 FROM tasks WHERE status NOT IN ({NOT_TERMINAL_SQL})"):
+            break
+        if time.monotonic() > deadline:
+            raise TimeoutError((statuses, traces, errors))
+        try:
+            output = run("hermes", "kanban", "dispatch", "--max", "1", timeout=DISPATCH_SECONDS)
+        except subprocess.TimeoutExpired:
+            time.sleep(10)
+            continue
+        print(output, flush=True)
+        time.sleep(5)
     assert not errors, errors
+    rounds = {"approve": 1, "rework": 2, "escalate": 3}[scenario]
     assert rows("SELECT count(*) FROM tasks") == [(2,)]
     assert rows("SELECT count(*) FROM task_events WHERE kind='review_requested'") == [(rounds,)]
-    assert rows("SELECT count(*) FROM task_events WHERE kind='changes_requested'") == [(rounds-1,)]
+    assert rows("SELECT count(*) FROM task_events WHERE kind='changes_requested'") == [(rounds - 1,)]
     assert run("git", "rev-parse", "main", cwd=origin) == base
     if scenario == "escalate":
         assert "kanban_block" in traces["reviewer"]
