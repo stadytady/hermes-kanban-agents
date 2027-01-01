@@ -1,11 +1,12 @@
 """Live evaluation of the three Kanban roles against a real chat model.
 
 The script works only in a temporary HOME, board and Git repository copied
-from an existing fixture. It never writes to the fixture or an operational
-board. Every model request goes through a loopback proxy that forwards it to
-an OpenAI-compatible upstream and records requests, responses, tool calls,
-token usage and latency. The recording is also the raw material for later
-fine-tuning datasets.
+from an existing fixture. Apart from the shared cache and installs symlinks
+it never writes to the fixture or an operational board. Every model request
+goes through a loopback proxy that forwards it to an OpenAI-compatible
+upstream and records requests, responses, tool calls, token usage and
+latency. The recording is also the raw material for later fine-tuning
+datasets.
 
 Run it inside the Hermes image/container, for example:
 
@@ -16,6 +17,9 @@ Upstream: EVAL_MODEL_URL (or MODEL_URL) and EVAL_MODEL_KEY_FILE (default
 /run/secrets/model_key). Per-role model IDs: MODEL_ORCHESTRATOR,
 MODEL_IMPLEMENTER, MODEL_REVIEWER. The key is sent only to the upstream
 provider and is never written to the output directory.
+
+Exit codes: 0 when every run meets the scenario checks, 1 when at least one
+run fails them, 2 when at least one run ends with a harness error.
 """
 import argparse
 import json
@@ -41,9 +45,9 @@ TERMINAL = {"done", "blocked", "failed", "cancelled"}
 TASK_TITLE = "Live eval planning"
 
 
-def rows(db, sql):
+def rows(db, sql, params=()):
     with sqlite3.connect(db.as_uri() + "?mode=ro", uri=True) as conn:
-        return conn.execute(sql).fetchall()
+        return conn.execute(sql, params).fetchall()
 
 
 def run(cmd, env, cwd=None, check=True, timeout=600):
@@ -233,7 +237,7 @@ def stop_fixture_gateway(state, home):
         os.close(fd)
 
 
-def grade(db, origin, base, recorder, run_id, statuses, dispatches, wall, dispatch_errors):
+def grade(db, origin, base, recorder, run_id, dispatches, wall, dispatch_errors):
     tasks = rows(db, "SELECT id, assignee, status, title FROM tasks")
     events = rows(db, "SELECT task_id, kind FROM task_events")
     calls = [name for record in recorder.records if record.get("run") == run_id
@@ -299,20 +303,29 @@ def exercise(folder, fixture, port, recorder, args, models):
         statuses = dict(rows(db, "SELECT assignee, status FROM tasks"))
         if rows(db, "SELECT 1 FROM task_events WHERE kind='worker_lost'"):
             raise RuntimeError("A worker was lost: " + repr(statuses))
-        if statuses and all(status in TERMINAL for status in statuses.values()):
+        pending = rows(db, "SELECT count(*) FROM tasks WHERE status NOT IN "
+                           f"({','.join('?' * len(TERMINAL))})", tuple(TERMINAL))[0][0]
+        if statuses and not pending:
             break
         if dispatches >= args.max_dispatches:
             break
-        proc = run(["hermes", "kanban", "dispatch", "--max", "1"], env, cwd=home, check=False,
-                   timeout=args.dispatch_timeout)
+        try:
+            proc = run(["hermes", "kanban", "dispatch", "--max", "1"], env, cwd=home, check=False,
+                       timeout=args.dispatch_timeout)
+        except subprocess.TimeoutExpired as exc:
+            dispatches += 1
+            streams = "".join(part.decode("utf-8", "replace") if isinstance(part, bytes) else (part or "")
+                              for part in (exc.stdout, exc.stderr))
+            errors.append(dict(dispatches=dispatches, returncode="timeout",
+                               tail=(streams or str(exc))[-500:]))
+            break
         dispatches += 1
         if proc.returncode != 0:
             errors.append(dict(dispatches=dispatches, returncode=proc.returncode,
                                tail=(proc.stdout + proc.stderr)[-500:]))
             break
     wall = time.time() - started
-    statuses = dict(rows(db, "SELECT assignee, status FROM tasks"))
-    return grade(db, origin, base, recorder, recorder.run_id, statuses, dispatches, wall, errors)
+    return grade(db, origin, base, recorder, recorder.run_id, dispatches, wall, errors)
 
 
 def run_once(folder, fixture, port, recorder, args, models):
@@ -348,7 +361,6 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="Run live Kanban eval against a real model in a disposable fixture.")
     parser.add_argument("--runs", type=int, default=1)
     parser.add_argument("--out", type=Path, default=Path(os.environ.get("EVAL_OUT_DIR", "eval-results")))
-    parser.add_argument("--scenario", choices=["approve"], default="approve")
     parser.add_argument("--provider-url", default=os.environ.get("EVAL_MODEL_URL") or os.environ.get("MODEL_URL"))
     parser.add_argument("--key-file", default=os.environ.get("EVAL_MODEL_KEY_FILE", "/run/secrets/model_key"))
     parser.add_argument("--provider-timeout", type=int, default=1800)
@@ -405,7 +417,9 @@ def main(argv=None):
     summary = args.out / f"summary-{session}.json"
     summary.write_text(json.dumps(results, ensure_ascii=False, indent=2))
     print_summary(results, summary)
-    return 0 if all("error" not in item for item in results) else 2
+    if any("error" in item for item in results):
+        return 2
+    return 0 if all(item.get("success") for item in results) else 1
 
 
 if __name__ == "__main__":

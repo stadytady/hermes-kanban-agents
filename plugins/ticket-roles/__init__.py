@@ -39,11 +39,14 @@ def record_evidence(task_id, command, exit_code, truncated, output, head):
                   truncated=truncated, head=head,
                   output_sha256=hashlib.sha256(output.encode(errors="replace")).hexdigest())
     line = (json.dumps(record, ensure_ascii=False) + "\n").encode()
-    fd = os.open(evidence_path(), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
     try:
-        os.write(fd, line)
-    finally:
-        os.close(fd)
+        fd = os.open(evidence_path(), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        try:
+            os.write(fd, line)
+        finally:
+            os.close(fd)
+    except OSError as exc:
+        raise ValueError(f"Evidence journal is not writable: {exc}") from exc
 
 
 def load_evidence(task_id):
@@ -273,8 +276,8 @@ def run_check(args, record=True, **kw):
                 if record:
                     try:
                         head = subprocess.check_output(["git","rev-parse","--verify","HEAD"],cwd=repo,text=True,stderr=subprocess.DEVNULL).strip()
-                    except Exception:
-                        head = None
+                    except Exception as exc:
+                        raise ValueError(f"Cannot record evidence: HEAD is unavailable in the checkout: {exc}")
                     record_evidence(os.environ["HERMES_KANBAN_TASK"],args["command"],status,truncated,text,head)
                 return json.dumps(dict(exit_code=status,output=text,truncated=truncated))
     except Exception as exc:
