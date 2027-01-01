@@ -1,11 +1,13 @@
 """Run real Hermes Kanban workers against a scripted loopback model.
 
 The board is driven to a terminal state instead of a fixed dispatch script:
-the loop spawns one worker at a time, tolerates slow, early or hung
-dispatches, and every scripted answer is derived from the board itself
-(review rounds are counted from task_events, implementer and reviewer
-steps from the worker's own tool results). The SQLite and Git assertions
-at the end stay exact: they are the contract, the dispatch order is not.
+the loop dispatches until every task is terminal, tolerant of slow, early,
+duplicate or asynchronous workers. Scripted answers are derived from the
+board (review rounds are counted from task_events) and from each worker's
+own conversation: a request without tool results is a fresh worker, so its
+per-role script state is reset on the first call. The SQLite and Git
+assertions at the end stay exact: they are the contract, the dispatch
+order is not.
 """
 import json
 import re
@@ -30,10 +32,7 @@ TERMINAL = ("done", "blocked", "failed", "cancelled")
 NOT_TERMINAL_SQL = ",".join(f"'{status}'" for status in TERMINAL)
 SCENARIO_SECONDS = 900
 MAX_TOOL_RESULTS = 8
-WORKER_SETTLE_SECONDS = 240
 DISPATCH_SECONDS = 300
-SPAWNED = re.compile(r"->\s*(orchestrator|implementer|reviewer)\b")
-PUBLISHED_SHA = re.compile(r"^[0-9a-f]{40}$")
 
 
 def run(*args, cwd=None, timeout=120):
@@ -58,11 +57,6 @@ def last_result(messages):
     return ""
 
 
-def ended_with_publication(text):
-    lines = [line.strip() for line in text.strip().splitlines() if line.strip()]
-    return bool(lines) and bool(PUBLISHED_SHA.match(lines[-1]))
-
-
 def answer(role, messages):
     calls = traces[role]
     if not calls:
@@ -78,8 +72,7 @@ def answer(role, messages):
     round_ = review_round() + (1 if role == "implementer" else 0)
     failing = scenario == "escalate" or (scenario == "rework" and round_ == 1)
     if role == "implementer":
-        # The terminal step publishes a commit and prints its SHA last.
-        if "terminal" not in calls or not ended_with_publication(last_result(messages)):
+        if "terminal" not in calls:
             switch = "git switch -c mock/task && " if round_ == 1 else ""
             extra = f"echo extra-{round_} >> ready.txt && " if failing else ""
             return "terminal", {"command": switch + "echo ready > ready.txt && " + extra +
@@ -132,6 +125,11 @@ class Mock(BaseHTTPRequestHandler):
             print("POST", self.path, role, flush=True)
             if role not in ROLES or not self.path.endswith("/chat/completions"):
                 raise ValueError("Unexpected endpoint or model")
+            # A conversation without tool results is a fresh worker. Reset the
+            # per-role script so a reused or duplicate dispatch cannot inherit
+            # the previous worker's state, whatever the dispatch timing was.
+            if not any(m.get("role") == "tool" for m in data.get("messages") or []):
+                traces[role].clear()
             message = {"role": "assistant", "content": "Done"}
             reason = "stop"
             if data.get("tools") and traces[role][-1:] not in (["kanban_complete"], ["kanban_request_review"], ["kanban_request_changes"], ["kanban_block"]):
@@ -197,8 +195,9 @@ def exercise(server):
     run("hermes", "kanban", "create", "Mock planning", "--workspace", "dir:" + str(repo),
         "--assignee", "orchestrator", "--body", "Plan a ready.txt file in " + str(repo))
     [(parent,)] = rows("SELECT id FROM tasks")
-    # Drive the board to a terminal state: one worker at a time, tolerant of
-    # slow, early or hung dispatches. Exact assertions happen once at the end.
+    # Drive the board to a terminal state. Dispatching is asynchronous in
+    # Hermes, so the loop only checks progress and never assumes ordering;
+    # exact assertions happen once, at the end.
     deadline = time.monotonic() + SCENARIO_SECONDS
     while True:
         statuses = dict(rows("SELECT assignee,status FROM tasks"))
@@ -209,25 +208,12 @@ def exercise(server):
         if time.monotonic() > deadline:
             raise TimeoutError((statuses, traces, errors))
         try:
-            for name in ROLES:
-                traces[name].clear()
             output = run("hermes", "kanban", "dispatch", "--max", "1", timeout=DISPATCH_SECONDS)
         except subprocess.TimeoutExpired:
             time.sleep(10)
             continue
         print(output, flush=True)
-        if SPAWNED.search(output):
-            continue
-        if rows("SELECT 1 FROM tasks WHERE status='running'"):
-            # A worker this loop did not spawn is active. Let it finish,
-            # then resynchronize the scripted state before the next dispatch.
-            settle = time.monotonic() + WORKER_SETTLE_SECONDS
-            while time.monotonic() < settle and rows("SELECT 1 FROM tasks WHERE status='running'"):
-                time.sleep(5)
-            for name in ROLES:
-                traces[name].clear()
-            continue
-        time.sleep(2)
+        time.sleep(5)
     assert not errors, errors
     rounds = {"approve": 1, "rework": 2, "escalate": 3}[scenario]
     assert rows("SELECT count(*) FROM tasks") == [(2,)]
