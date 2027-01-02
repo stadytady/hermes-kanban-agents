@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Run only on a disposable Linux CI runner.
 set -euo pipefail
+script_dir="$(cd "$(dirname "$0")" && pwd)"
+source "$script_dir/images.env"
 cd "$(dirname "$0")/.."
 umask 077
 VM_DIR=$(mktemp -d "${RUNNER_TEMP:-/tmp}/hermes-vm.XXXXXXXX")
@@ -26,15 +28,29 @@ cleanup() {
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM
-base=https://cloud-images.ubuntu.com/releases/26.04/release-20261212
-image=ubuntu-26.04-server-cloudimg-amd64
+# Images are fetched into a shared cache directory when CI provides one;
+# the pristine root.img is copied out, so qemu-img resize never mutates it.
+if [[ -n "${CI_IMAGE_CACHE:-}" ]]; then
+  mkdir -p "$CI_IMAGE_CACHE"
+  img_dir=$CI_IMAGE_CACHE
+else
+  img_dir=$VM_DIR
+fi
 fetch() {
-  curl --fail --location --silent --show-error --retry 4 --max-time 480 "$base/$1" -o "$VM_DIR/$2"
-  echo "$3  $VM_DIR/$2" | sha256sum --check
+  if [[ -s "$img_dir/$2" ]]; then
+    echo "Using cached $2"
+    echo "$3  $img_dir/$2" | sha256sum --check
+  else
+    curl --fail --location --silent --show-error --retry 4 --max-time 480 "$base/$1" -o "$img_dir/$2"
+    echo "$3  $img_dir/$2" | sha256sum --check
+  fi
 }
-fetch "$image.img" root.img 3deac6366b7ab3a2f0c60e96292362ec707ea245c8a5d3cbdff02f5afaa6f1c0
-fetch "unpacked/$image-vmlinuz-generic" kernel f913bd9c704ac8a5fc7f06603d8edc5f93714e9ebadade2a846c4cb0beb410a3
-fetch "unpacked/$image-initrd-generic" initrd c8fb2cb54fcf0de1ab0e7551b3ffec21c48f61515681e396ea8ab9170f7d2997
+fetch "$image.img" root.img "$sha_root"
+fetch "unpacked/$image-vmlinuz-generic" kernel "$sha_kernel"
+fetch "unpacked/$image-initrd-generic" initrd "$sha_initrd"
+if [[ "$img_dir" != "$VM_DIR" ]]; then
+  cp "$img_dir/root.img" "$VM_DIR/root.img"
+fi
 qemu-img resize -f qcow2 "$VM_DIR/root.img" 12G
 ssh-keygen -q -t ed25519 -N '' -f "$VM_DIR/id_ed25519"
 cat > "$VM_DIR/user-data" <<EOF
@@ -66,7 +82,7 @@ if [[ -w /dev/kvm ]]; then accel=(-accel kvm -cpu host); fi
 echo "QEMU microvm ${accel[*]}"
 qemu-system-x86_64 -machine microvm,acpi=on "${accel[@]}" -m 4096 -smp 2 \
   -nodefaults -display none -no-reboot -serial "file:$VM_DIR/serial.log" \
-  -kernel "$VM_DIR/kernel" -initrd "$VM_DIR/initrd" \
+  -kernel "$img_dir/kernel" -initrd "$img_dir/initrd" \
   -append 'console=ttyS0 root=LABEL=cloudimg-rootfs rw panic=1' \
   -drive "id=root,file=$VM_DIR/root.img,format=qcow2,if=none" -device virtio-blk-device,drive=root \
   -drive "id=seed,file=$VM_DIR/seed.img,format=raw,if=none,readonly=on" -device virtio-blk-device,drive=seed \

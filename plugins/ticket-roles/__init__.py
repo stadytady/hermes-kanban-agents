@@ -34,11 +34,34 @@ def evidence_path():
     return Path(os.environ["HERMES_KANBAN_DB"]).with_name(EVIDENCE_FILE)
 
 
+def evidence_paths():
+    current = evidence_path()
+    return [current] + [current.with_name(current.name + suffix) for suffix in (".1", ".2")]
+
+
+def rotate_evidence():
+    # Three chunks total: current, ".1" and ".2" (≈3× limit). The oldest
+    # chunk is discarded, so a card must not rely on evidence older than
+    # two rotations.
+    current = evidence_path()
+    older = current.with_name(current.name + ".1")
+    oldest = current.with_name(current.name + ".2")
+    limit = env_limit("REVIEW_EVIDENCE_MAX_BYTES", 8_000_000, 0, 1_000_000_000)
+    try:
+        if limit and current.stat().st_size >= limit:
+            if older.exists():
+                os.replace(older, oldest)
+            os.replace(current, older)
+    except OSError:
+        pass
+
+
 def record_evidence(task_id, command, exit_code, truncated, output, head):
     record = dict(task_id=task_id, ts=time.time(), command=command, exit_code=exit_code,
                   truncated=truncated, head=head,
                   output_sha256=hashlib.sha256(output.encode(errors="replace")).hexdigest())
     line = (json.dumps(record, ensure_ascii=False) + "\n").encode()
+    rotate_evidence()
     try:
         fd = os.open(evidence_path(), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
         try:
@@ -50,17 +73,17 @@ def record_evidence(task_id, command, exit_code, truncated, output, head):
 
 
 def load_evidence(task_id):
-    path = evidence_path()
-    if not path.exists():
-        return []
     runs = []
-    for line in path.read_text(encoding="utf-8").splitlines():
-        try:
-            record = json.loads(line)
-        except ValueError:
+    for path in evidence_paths():
+        if not path.exists():
             continue
-        if isinstance(record, dict) and record.get("task_id") == task_id:
-            runs.append(record)
+        for line in path.read_text(encoding="utf-8").splitlines():
+            try:
+                record = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(record, dict) and record.get("task_id") == task_id:
+                runs.append(record)
     return runs
 
 

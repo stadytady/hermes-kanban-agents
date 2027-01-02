@@ -24,6 +24,7 @@ services:
       - hermes_data:/opt/data
       - ./docker/start.py:/opt/bundle/start.py:ro
       - ./iac/merge_config.py:/opt/bundle/iac/merge_config.py:ro
+      - ./iac/demo.sh:/opt/bundle/iac/demo.sh:ro
       - ./profiles:/opt/bundle/profiles:ro
       - ./plugins/ticket-roles:/opt/bundle/plugins/ticket-roles:ro
       - ./tests:/opt/bundle/tests:ro
