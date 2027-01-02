@@ -44,7 +44,7 @@ with tempfile.TemporaryDirectory() as t:
     for cmd in ("git push origin HEAD:main", "git push --force origin task", "git push origin task main",
                 "git push origin :main", "git merge origin/main", "git merge --no-ff task", "gh pr merge 1"):
         assert block("terminal", {"command": cmd}), cmd
-    assert not block("terminal", {"command": "git push -u origin refs/heads/task/topic"})
+    assert bool(block("terminal", {"command": "git push -u origin refs/heads/task/topic"})) == (role != "implementer")
     for value in (body, analysis):
         assert bool(block("kanban_create", {"assignee":"implementer","body":value})) == (role != "orchestrator")
     for value in ("code", body+"\nAC-01: duplicate", "Risk: LOW"):
