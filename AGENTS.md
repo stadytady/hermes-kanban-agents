@@ -96,7 +96,7 @@ Keep `SOUL.md`, profile YAML, plugin code, documentation and tests in sync when 
 
 Each push triggers [Hermes microVM](https://github.com/stadytady/hermes-kanban-agents/actions/workflows/ci.yml). Check the exact commit SHA. Expect successful syntax and converge steps, idempotence with `changed=0`, verify with `PASS: mock Kanban delivery`, and a successful job conclusion. CI runs Docker directly inside a temporary Ubuntu guest. It does not validate live provider credentials or all settings of a specific Compose host.
 
-### QA contract for ticket-roles 1.2.0
+### QA contract for ticket-roles 1.3.0
 
 - Keep three profiles. The orchestrator owns observable acceptance criteria and risk, the implementer owns durable automated tests, and the reviewer owns independent QA and the acceptance decision.
 - For code work use the [ticket](templates/ticket.md), [implementation](templates/implementation.md) and [review](templates/review.md) examples. Preserve the exact risk and AC syntax. Do not copy example SHAs or invented test results. Existing code tickets without the required fields need their specification updated before handoff.
