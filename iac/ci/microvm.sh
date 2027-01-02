@@ -48,7 +48,9 @@ fetch() {
 fetch "$image.img" root.img "$sha_root"
 fetch "unpacked/$image-vmlinuz-generic" kernel "$sha_kernel"
 fetch "unpacked/$image-initrd-generic" initrd "$sha_initrd"
-cp "$img_dir/root.img" "$VM_DIR/root.img"
+if [[ "$img_dir" != "$VM_DIR" ]]; then
+  cp "$img_dir/root.img" "$VM_DIR/root.img"
+fi
 qemu-img resize -f qcow2 "$VM_DIR/root.img" 12G
 ssh-keygen -q -t ed25519 -N '' -f "$VM_DIR/id_ed25519"
 cat > "$VM_DIR/user-data" <<EOF

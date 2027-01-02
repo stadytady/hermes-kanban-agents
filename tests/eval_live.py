@@ -176,17 +176,10 @@ def make_handler(recorder):
     return Proxy
 
 
-def init_demo_repo(repo, origin, env):
-    run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], env)
-    run(["git", "init", "-q", "-b", "main", str(repo)], env)
-    run(["git", "config", "user.name", "Hermes Eval"], env, cwd=repo)
-    run(["git", "config", "user.email", "eval@localhost"], env, cwd=repo)
-    (repo / "README.md").write_text("# Demo\n\nBuild with cc hello.c -o hello and run ./hello.\n")
-    (repo / "hello.c").write_text('#include <stdio.h>\nint main(void) { puts("Hello"); return 0; }\n')
-    run(["git", "add", "README.md", "hello.c"], env, cwd=repo)
-    run(["git", "commit", "-qm", "Initial eval fixture"], env, cwd=repo)
-    run(["git", "remote", "add", "origin", str(origin)], env, cwd=repo)
-    run(["git", "push", "-qu", "origin", "main"], env, cwd=repo)
+def init_demo_repo(repo, env):
+    # Same fixture as iac/demo.sh creates for the mock scenarios: one
+    # definition of the demo repository, not two copies that can drift.
+    run(["bash", str(ROOT / "iac/demo.sh")], env)
     return run(["git", "rev-parse", "HEAD"], env, cwd=repo).stdout.strip()
 
 
@@ -286,7 +279,7 @@ def exercise(folder, fixture, port, recorder, args, models):
     repo = home / "kanban-sandbox"
     origin = home / "kanban-sandbox-origin.git"
     prepare_profiles(state, fixture, port, models)
-    base = init_demo_repo(repo, origin, env)
+    base = init_demo_repo(repo, env)
     run(["hermes", "kanban", "init"], env, cwd=home)
     body = (f"Plan a change in the repository {repo} (base branch main). "
             "The result is the file ready.txt at the repository root containing exactly one line: ready, "
